@@ -1,0 +1,33 @@
+[project]
+name = "fuel-route-planner"
+version = "1.0.0"
+description = "Django API that finds the cheapest fuel stops along a US driving route"
+requires-python = ">=3.14,<3.15"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+extend-exclude = ["**/migrations/*", "*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "DJ", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["config", "stations", "routing", "scripts"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings"
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-ra --strict-markers"
+markers = [
+    "slow: performance tests (deselect with '-m \"not slow\"')",
+]
+
+[tool.coverage.run]
+source = ["config", "stations", "routing"]
+omit = ["**/migrations/*", "config/asgi.py", "config/wsgi.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

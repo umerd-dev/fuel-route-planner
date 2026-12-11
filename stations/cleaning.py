@@ -28,6 +28,24 @@ MAX_PRICE = Decimal("10")
 _WHITESPACE = re.compile(r"\s+")
 _STATE_CODE = re.compile(r"[A-Z]{2}")
 
+# The 48 contiguous states + DC: the only area reachable by road once the
+# Canadian provinces in the source (ON, AB, BC, ...) are dropped. Alaska and
+# Hawaii are excluded here so no later layer needs its own special case.
+# fmt: off
+CONTIGUOUS_US_STATES = frozenset({
+    "AL", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "ID", "IL",
+    "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT",
+    "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI",
+    "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
+})
+# fmt: on
+
+# Real regions outside the service area; any other code is a data error.
+OUT_OF_AREA_REGIONS = frozenset(
+    {"AK", "HI"}  # non-contiguous US states
+    | {"AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT"}  # Canada
+)
+
 
 @dataclass(frozen=True)
 class StationRecord:
@@ -105,3 +123,8 @@ def normalize_row(row: dict[str, str]) -> StationRecord:
         rack_id=int(raw_rack) if _is_ascii_int(raw_rack) else None,
         price=price,
     )
+
+
+def is_us_station(record: StationRecord) -> bool:
+    """True for stations in the contiguous USA (48 states + DC)."""
+    return record.state in CONTIGUOUS_US_STATES

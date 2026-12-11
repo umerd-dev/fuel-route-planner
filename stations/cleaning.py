@@ -6,8 +6,9 @@ pipeline and unit-tested on small CSV snippets.
 
 import csv
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -139,12 +140,48 @@ def deduplicate(records: Iterable[StationRecord]) -> list[StationRecord]:
     first occurrence. The merged row count is kept for auditing.
     """
     best: dict[int, StationRecord] = {}
-    counts: dict[int, int] = {}
+    counts: Counter[int] = Counter()
     for record in records:
-        counts[record.opis_id] = counts.get(record.opis_id, 0) + 1
+        counts[record.opis_id] += 1
         current = best.get(record.opis_id)
         if current is None or record.price < current.price:
             best[record.opis_id] = record
     return [
         replace(record, duplicate_count=counts[opis_id]) for opis_id, record in sorted(best.items())
     ]
+
+
+@dataclass
+class CleaningReport:
+    """Counts for the data quality report."""
+
+    rows_read: int = 0
+    rejected: Counter[str] = field(default_factory=Counter)
+    non_us_by_state: Counter[str] = field(default_factory=Counter)
+    duplicate_rows_merged: int = 0
+    stations: int = 0
+
+
+def clean(rows: Iterable[dict[str, str]]) -> tuple[list[StationRecord], CleaningReport]:
+    """Run every cleaning stage and count what each one removed."""
+    report = CleaningReport()
+    kept: list[StationRecord] = []
+    for row in rows:
+        report.rows_read += 1
+        try:
+            record = normalize_row(row)
+        except RowError as error:
+            report.rejected[error.reason] += 1
+            continue
+        if not is_us_station(record):
+            if record.state in OUT_OF_AREA_REGIONS:
+                report.non_us_by_state[record.state] += 1
+            else:
+                report.rejected["invalid_state"] += 1
+            continue
+        kept.append(record)
+
+    stations = deduplicate(kept)
+    report.duplicate_rows_merged = len(kept) - len(stations)
+    report.stations = len(stations)
+    return stations, report

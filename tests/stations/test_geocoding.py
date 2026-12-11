@@ -1,11 +1,14 @@
 import io
 import json
+from decimal import Decimal
 
 import httpx
 import pytest
 import respx
 
 from stations import geocoding
+from stations.cleaning import StationRecord
+from stations.dataset import GeocodedStation
 from stations.geocoding import (
     AmbiguousPlace,
     Geocoder,
@@ -14,11 +17,13 @@ from stations.geocoding import (
     PlaceIndex,
     Point,
     census_name_keys,
+    geocode_stations,
     normalize_place,
     read_census_gazetteer,
     read_geonames,
     unambiguous,
 )
+from stations.models import Station
 
 CENSUS_HEADER = "USPS|GEOID|NAME|INTPTLAT|INTPTLONG                                      \n"
 
@@ -238,3 +243,37 @@ def test_nominatim_waits_between_requests(tmp_path, no_sleep, monkeypatch):
         lookup("B", "PA")
 
     assert no_sleep == [pytest.approx(0.9)]  # last request ended at 100.2
+
+
+def test_geocode_sources_match_model_choices():
+    assert {geocoding.GAZETTEER, geocoding.GEONAMES, geocoding.NOMINATIM} == set(
+        Station.GeocodeSource.values
+    )
+
+
+def test_geocode_stations_looks_up_each_city_once():
+    calls = []
+    index = PlaceIndex()
+    index.add("TOMAH", "WI", Point(43.98, -90.50))
+
+    def lookup(city, state):
+        calls.append((city, state))
+        return index.lookup(city, state)
+
+    stations = [
+        StationRecord(1, "A", "I-94", "Tomah", "WI", None, Decimal("3.1")),
+        StationRecord(2, "B", "I-94", "Tomah", "WI", 5, Decimal("3.2"), duplicate_count=2),
+        StationRecord(3, "C", "I-1", "Nowhere", "WI", None, Decimal("3.3")),
+        StationRecord(4, "D", "I-94", "TOMAH", "WI", None, Decimal("3.4")),
+        StationRecord(5, "E", "I-1", "NOWHERE", "WI", None, Decimal("3.5")),
+    ]
+
+    geocoded, report = geocode_stations(stations, Geocoder([("gazetteer", lookup)]))
+
+    assert calls == [("Tomah", "WI"), ("Nowhere", "WI")]
+    assert geocoded[1] == GeocodedStation(
+        **vars(stations[1]), lat=43.98, lng=-90.50, geocode_source="gazetteer"
+    )
+    assert [s.opis_id for s in geocoded] == [1, 2, 4]
+    assert report.by_source == {"gazetteer": 3}
+    assert report.unmatched == {("Nowhere", "WI"): 2}

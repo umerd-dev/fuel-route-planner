@@ -69,3 +69,34 @@ def test_main_writes_dataset_and_report(tmp_path, capsys, offline_geocoder):
     assert "Cities waiting for review: 1" in printed
 
     assert main([*args, "--review", str(review), "--strict"]) == 1
+
+
+def test_main_applies_overrides_and_flags_unused_ones(tmp_path, capsys, offline_geocoder):
+    prices, overrides = tmp_path / "prices.csv", tmp_path / "overrides.csv"
+    prices.write_text(CSV)
+    overrides.write_text(
+        "city,state,lat,lng,source,reason\n"
+        "Tomah,WI,43.98,-90.50,gazetteer,On I-94 exit 143\n"
+        "Lewis,NY,44.3,-73.5,gazetteer,On I-87 exit 32\n",
+        encoding="utf-8-sig",  # as Excel saves it
+    )
+    out = tmp_path / "out"
+    args = ["--input", str(prices), "--overrides", str(overrides), "--strict"]
+    args += ["--output", str(out / "s.csv"), "--report", str(out / "r.md")]
+
+    assert main([*args, "--review", str(out / "review.csv")]) == 0
+
+    text = (out / "r.md").read_text()
+    assert "| **Geocoded** | **2 (100.00%)** |" in text
+    assert "| Tomah | WI | 1 | US Census Gazetteer | On I-94 exit 143 |" in text
+    assert "- Lewis, NY" in text
+    assert (out / "review.csv").read_text() == "city,state,stations,source,candidate,lat,lng\n"
+    assert "Cities waiting for review" not in capsys.readouterr().out
+
+
+def test_main_requires_an_explicit_overrides_file_to_exist(tmp_path, offline_geocoder):
+    prices = tmp_path / "prices.csv"
+    prices.write_text(CSV)
+
+    with pytest.raises(FileNotFoundError):
+        main(["--input", str(prices), "--overrides", str(tmp_path / "typo.csv")])

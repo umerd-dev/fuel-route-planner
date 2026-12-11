@@ -276,3 +276,102 @@ def test_geocode_stations_looks_up_each_city_once():
     assert [s.opis_id for s in geocoded] == [1, 2, 4]
     assert report.by_source == {"gazetteer": 3}
     assert report.unmatched == {("Nowhere", "WI"): [stations[2], stations[4]]}
+
+
+OVERRIDES_HEADER = "city,state,lat,lng,source,reason\n"
+WILMINGTON = "Wilmington,IL,41.319383,-88.160248,gazetteer,On I-55 exit 240\n"
+
+
+def test_candidates_carry_source_labels():
+    places = read_census_gazetteer(
+        io.StringIO(
+            CENSUS_HEADER
+            + "IL|1|Wilmington village|39.48|-90.48\nIL|2|Wilmington city|41.32|-88.16\n"
+        )
+    )
+    geonames = read_geonames(io.StringIO(geonames_row("Wilmington", "PPL", "IL", lat="41.3")))
+    geocoder = Geocoder([("gazetteer", places.names), ("geonames", geonames)])
+
+    assert geocoder.candidates("Wilmington", "IL") == [
+        ("gazetteer", geocoding.Candidate(Point(39.48, -90.48), "Wilmington village")),
+        ("gazetteer", geocoding.Candidate(Point(41.32, -88.16), "Wilmington city")),
+        (
+            "geonames",
+            geocoding.Candidate(Point(41.3, -78.0), "Wilmington (PPL, county , geonameid 1)"),
+        ),
+    ]
+
+
+def test_read_overrides_keys_rows_like_a_lookup():
+    overrides = geocoding.read_overrides(io.StringIO(OVERRIDES_HEADER + WILMINGTON))
+
+    assert overrides == {
+        ("WILMINGTON", "IL"): geocoding.Override(
+            "Wilmington",
+            "IL",
+            Match(Point(41.319383, -88.160248), "gazetteer"),
+            "On I-55 exit 240",
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    ("row", "problem"),
+    [
+        (",IL,41.3,-88.1,gazetteer,why", "missing city"),
+        ("Toronto,ON,43.6,-79.3,gazetteer,why", "state is not in the contiguous USA"),
+        ("Wilmington,IL,41.3,-88.1,guess,why", "source must be one of"),
+        ("Wilmington,IL,41.3,-88.1,gazetteer, ", "missing reason"),
+        ("Wilmington,IL,-88.1,41.3,gazetteer,why", "outside the contiguous USA"),
+        ("Wilmington,IL,abc,-88.1,gazetteer,why", "lat and lng must be numbers"),
+        ("WILMINGTON,IL,41.3,-88.1,gazetteer,why", "line 3: duplicate of Wilmington, IL"),
+        ("Tomah,WI", "line 3: source must be one of"),  # short row
+        ("Tomah,WI,,,gazetteer,why", "line 3: lat and lng must be numbers"),
+    ],
+)
+def test_read_overrides_rejects_bad_rows(row, problem):
+    with pytest.raises(ValueError, match=problem):
+        geocoding.read_overrides(io.StringIO(OVERRIDES_HEADER + WILMINGTON + row + "\n"))
+
+
+def test_read_overrides_requires_every_column():
+    with pytest.raises(ValueError, match="missing columns"):
+        geocoding.read_overrides(io.StringIO("city,state,lat,lng\n"))
+
+
+def test_overrides_win_over_ambiguous_sources():
+    index = PlaceIndex()
+    index.add("WILMINGTON", "IL", Point(39.48, -90.48))
+    index.add("WILMINGTON", "IL", Point(41.32, -88.16))
+    overrides = geocoding.read_overrides(
+        io.StringIO(OVERRIDES_HEADER + WILMINGTON + "Lewis,NY,44.3,-73.5,gazetteer,On I-87\n")
+    )
+    geocoder = Geocoder([("gazetteer", index)], overrides)
+    station = StationRecord(1, "PETRO", "I-55, EXIT 240", "WILMINGTON", "IL", None, Decimal("3"))
+
+    geocoded, report = geocode_stations([station], geocoder)
+
+    assert (geocoded[0].lat, geocoded[0].lng) == (41.319383, -88.160248)
+    assert {o.city: n for o, n in report.overridden.items()} == {"Wilmington": 1}
+
+
+def test_override_sources_match_model_choices():
+    assert set(Station.GeocodeSource.values) == geocoding.SOURCES
+
+
+def test_check_overrides_in_state_rejects_coordinates_from_another_state():
+    illinois = PlaceIndex()
+    illinois.add("CHICAGO", "IL", Point(41.88, -87.63))
+    illinois.add("CAIRO", "IL", Point(37.00, -89.18))
+    illinois.add("QUINCY", "IL", Point(39.93, -91.41))
+    extents = geocoding.state_extents(illinois)
+    good = geocoding.read_overrides(io.StringIO(OVERRIDES_HEADER + WILMINGTON))
+    pasted = geocoding.read_overrides(
+        io.StringIO(OVERRIDES_HEADER + "Wilmington,IL,39.77,-86.15,gazetteer,why\n")
+    )
+
+    geocoding.check_overrides_in_state(good, extents)
+    with pytest.raises(
+        ValueError, match=r"Wilmington, IL: coordinates 39\.77, -86\.15 are outside IL"
+    ):
+        geocoding.check_overrides_in_state(pasted, extents)

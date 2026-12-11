@@ -15,12 +15,17 @@ import json
 import math
 import re
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
 from typing import IO, NamedTuple
 
 import httpx
+
+from stations.cleaning import StationRecord
+from stations.dataset import GeocodedStation
 
 GAZETTEER = "gazetteer"
 GEONAMES = "geonames"
@@ -279,3 +284,44 @@ class Geocoder:
             if point is not None:
                 return Match(point, source)
         return None
+
+
+@dataclass
+class GeocodeReport:
+    """Stations per source, and the cities no source could place."""
+
+    by_source: Counter[str] = field(default_factory=Counter)
+    unmatched: Counter[tuple[str, str]] = field(default_factory=Counter)
+
+
+def geocode_stations(
+    stations: Iterable[StationRecord], geocoder: Geocoder
+) -> tuple[list[GeocodedStation], GeocodeReport]:
+    """Place each station at its city; unmatched stations are left out.
+
+    Each city is looked up once, and spellings that normalize alike
+    ("TOMAH" / "Tomah") share the lookup and the report row.
+    """
+    report = GeocodeReport()
+    # normalized (city, state) -> (first spelling seen, match)
+    matches: dict[tuple[str, str], tuple[tuple[str, str], Match | None]] = {}
+    geocoded = []
+    for station in stations:
+        key = (normalize_place(station.city), station.state)
+        if key not in matches:
+            place = (station.city, station.state)
+            matches[key] = (place, geocoder.geocode(*place))
+        place, match = matches[key]
+        if match is None:
+            report.unmatched[place] += 1
+            continue
+        report.by_source[match.source] += 1
+        geocoded.append(
+            GeocodedStation(
+                **vars(station),
+                lat=match.point.lat,
+                lng=match.point.lng,
+                geocode_source=match.source,
+            )
+        )
+    return geocoded, report

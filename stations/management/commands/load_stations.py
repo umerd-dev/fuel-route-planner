@@ -1,22 +1,28 @@
 """Load the committed station dataset into PostGIS.
 
-    python manage.py load_stations
+    python manage.py load_stations [--force]
 
-All rows are upserted by OPIS ID (``INSERT ... ON CONFLICT (opis_id) DO
-UPDATE``) in one transaction: a failed load leaves the previous data in
-place.
+Runs on every container start, so it is idempotent and cheap: the file's
+SHA-256 is stored in DatasetVersion, and an unchanged file is skipped
+before it is even parsed. Otherwise all rows are upserted by OPIS ID
+(``INSERT ... ON CONFLICT (opis_id) DO UPDATE``) in one transaction: a
+failed load leaves the previous data in place.
 """
 
+import hashlib
+import io
 from dataclasses import asdict
 from pathlib import Path
 
 from django.contrib.gis.geos import Point
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DatabaseError, transaction
+from django.db import DatabaseError, connection, transaction
 
-from stations.dataset import DATASET_PATH, GeocodedStation, read_stations
-from stations.models import Station
+from stations.dataset import DATASET_PATH, GeocodedStation, parse_stations
+from stations.models import DatasetVersion, Station
 
+DATASET = "stations"
+LOCK_ID = 7_201_100  # pg advisory lock key: one loader at a time
 # Every column a reload may change: all but the key it matches on.
 UPDATE_FIELDS = [
     field.name
@@ -31,22 +37,53 @@ def to_station(row: GeocodedStation) -> Station:
     return Station(**fields, location=location)
 
 
+def parse(path: Path, data: bytes) -> list[Station]:
+    """Build stations from the file's bytes (the same bytes that were hashed)."""
+    try:
+        text = io.StringIO(data.decode(), newline="")
+        stations = [to_station(row) for row in parse_stations(text, path)]
+    except ValueError as error:  # includes UnicodeDecodeError
+        raise CommandError(str(error)) from error
+    if not stations:
+        raise CommandError(f"{path} has no stations; refusing to load it")
+    return stations
+
+
+def is_loaded(version: DatasetVersion | None, sha256: str) -> bool:
+    """This file was loaded, and its stations are still all there."""
+    return (
+        version is not None
+        and version.sha256 == sha256
+        and Station.objects.filter(is_active=True).count() == version.rows
+    )
+
+
 class Command(BaseCommand):
     help = "Load the geocoded station dataset into the Station table."
 
     def add_arguments(self, parser):
         parser.add_argument("--path", type=Path, default=DATASET_PATH)
+        parser.add_argument(
+            "--force", action="store_true", help="load even if the file is unchanged"
+        )
 
-    def handle(self, *args, path: Path, **options):
+    def handle(self, *args, path: Path, force: bool, **options):
         try:
-            stations = [to_station(row) for row in read_stations(path)]
-        except (OSError, ValueError) as error:
+            data = path.read_bytes()
+        except OSError as error:
             raise CommandError(str(error)) from error
-        if not stations:
-            raise CommandError(f"{path} has no stations; refusing to load it")
+        sha256 = hashlib.sha256(data).hexdigest()
 
         try:
             with transaction.atomic():
+                # Containers starting together wait here and then see the new hash.
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_advisory_xact_lock(%s)", [LOCK_ID])
+                version = DatasetVersion.objects.filter(name=DATASET).first()
+                if not force and is_loaded(version, sha256):
+                    self.stdout.write(f"Stations are up to date ({version.rows:,} rows); skipped")
+                    return
+                stations = parse(path, data)
                 before = Station.objects.count()
                 Station.objects.bulk_create(
                     stations,
@@ -56,6 +93,9 @@ class Command(BaseCommand):
                     update_fields=UPDATE_FIELDS,
                 )
                 created = Station.objects.count() - before
+                DatasetVersion.objects.update_or_create(
+                    name=DATASET, defaults={"sha256": sha256, "rows": len(stations)}
+                )
         except DatabaseError as error:  # rolled back: the previous data stays
             raise CommandError(f"loading {path} failed: {error}") from error
         self.stdout.write(

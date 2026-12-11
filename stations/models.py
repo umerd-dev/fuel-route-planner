@@ -34,3 +34,20 @@ class Station(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.city}, {self.state})"
+
+
+class DatasetVersion(models.Model):
+    """The last dataset file loaded into the database, by content hash.
+
+    load_stations compares the file's hash with this row and skips the load
+    when nothing changed, so restarting the container does not rewrite
+    every station.
+    """
+
+    name = models.CharField(max_length=50, unique=True)
+    sha256 = models.CharField(max_length=64)
+    rows = models.PositiveIntegerField()
+    loaded_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.name} ({self.rows:,} rows, {self.sha256[:12]})"

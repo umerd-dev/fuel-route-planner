@@ -27,12 +27,7 @@ from typing import IO, NamedTuple, Protocol
 import httpx
 
 from stations.cleaning import CONTIGUOUS_US_STATES, StationRecord
-from stations.dataset import GeocodedStation
-
-GAZETTEER = "gazetteer"
-GEONAMES = "geonames"
-NOMINATIM = "nominatim"
-SOURCES = frozenset({GAZETTEER, GEONAMES, NOMINATIM})
+from stations.dataset import SOURCES, GeocodedStation
 
 # Two entries with the same name closer than this are the same place.
 AMBIGUITY_MILES = 25

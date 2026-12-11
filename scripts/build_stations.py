@@ -32,11 +32,8 @@ from typing import IO
 import httpx
 
 from stations.cleaning import CleaningReport, clean, read_rows
-from stations.dataset import write_stations
+from stations.dataset import DATASET_PATH, GAZETTEER, GEONAMES, NOMINATIM, write_stations
 from stations.geocoding import (
-    GAZETTEER,
-    GEONAMES,
-    NOMINATIM,
     Geocoder,
     GeocodeReport,
     NominatimLookup,
@@ -51,7 +48,7 @@ from stations.geocoding import (
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_INPUT = ROOT / "task" / "fuel-prices-for-be-assessment.csv"
-DEFAULT_OUTPUT = ROOT / "stations" / "data" / "stations_geocoded.csv"
+DEFAULT_OUTPUT = DATASET_PATH
 DEFAULT_REPORT = ROOT / "stations" / "data" / "data_quality_report.md"
 DEFAULT_REVIEW = ROOT / "stations" / "data" / "geocode_review.csv"
 DEFAULT_OVERRIDES = ROOT / "stations" / "data" / "geocode_overrides.csv"

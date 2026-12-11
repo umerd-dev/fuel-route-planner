@@ -4,7 +4,8 @@ import pytest
 
 from scripts import build_stations
 from scripts.build_stations import main
-from stations.geocoding import GAZETTEER, Geocoder, PlaceIndex, Point
+from stations.dataset import GAZETTEER
+from stations.geocoding import Geocoder, PlaceIndex, Point
 
 CSV = """OPIS Truckstop ID,Truckstop Name,Address,City,State,Rack ID,Retail Price
 20,PILOT TRAVEL CENTER #1243,"I-8, EXIT 119",Gila Bend,AZ,930,3.899

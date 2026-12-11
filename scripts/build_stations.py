@@ -13,7 +13,10 @@ cities it has already seen.
 
 Cities no source can place without guessing are written to
 ``stations/data/geocode_review.csv`` with their stations and every
-candidate place. ``--strict`` exits with status 1 while any are left.
+candidate place. To resolve one, pick the candidate its stations' highway
+addresses point to and add a row with a reason to
+``stations/data/geocode_overrides.csv``; overrides are applied before every
+source. ``--strict`` exits with status 1 while any city is waiting.
 """
 
 import argparse
@@ -37,9 +40,13 @@ from stations.geocoding import (
     Geocoder,
     GeocodeReport,
     NominatimLookup,
+    Override,
+    check_overrides_in_state,
     geocode_stations,
     read_census_gazetteer,
     read_geonames,
+    read_overrides,
+    state_extents,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +54,7 @@ DEFAULT_INPUT = ROOT / "task" / "fuel-prices-for-be-assessment.csv"
 DEFAULT_OUTPUT = ROOT / "stations" / "data" / "stations_geocoded.csv"
 DEFAULT_REPORT = ROOT / "stations" / "data" / "data_quality_report.md"
 DEFAULT_REVIEW = ROOT / "stations" / "data" / "geocode_review.csv"
+DEFAULT_OVERRIDES = ROOT / "stations" / "data" / "geocode_overrides.csv"
 DOWNLOAD_DIR = ROOT / "scripts" / ".cache"
 NOMINATIM_CACHE = ROOT / "scripts" / ".geocode_cache.json"
 
@@ -84,11 +92,11 @@ def open_zipped(url: str, member: str) -> Iterator[IO[str]]:
         yield io.TextIOWrapper(raw, encoding="utf-8", newline="")
 
 
-def build_geocoder() -> Geocoder:
-    """Exact names first: Census places (incorporated before CDPs), Census
-    county subdivisions (New England and Mid-Atlantic towns), GeoNames.
-    Then Census aliases ("Augusta" for Augusta-Richmond County), and
-    Nominatim last."""
+def build_geocoder(overrides: dict[tuple[str, str], Override]) -> Geocoder:
+    """Reviewed overrides first, then exact names: Census places
+    (incorporated before CDPs), Census county subdivisions (New England and
+    Mid-Atlantic towns), GeoNames. Then Census aliases ("Augusta" for
+    Augusta-Richmond County), and Nominatim last."""
     with open_zipped(f"{CENSUS_URL}{CENSUS_PLACES}.zip", f"{CENSUS_PLACES}.txt") as handle:
         places = read_census_gazetteer(handle)
     url = f"{CENSUS_URL}{CENSUS_COUNTY_SUBDIVISIONS}.zip"
@@ -96,6 +104,7 @@ def build_geocoder() -> Geocoder:
         towns = read_census_gazetteer(handle)
     with open_zipped(GEONAMES_URL, "US.txt") as handle:
         geonames = read_geonames(handle)
+    check_overrides_in_state(overrides, state_extents(places.names, places.cdps, towns.names))
     return Geocoder(
         [
             (GAZETTEER, places.names),
@@ -104,7 +113,8 @@ def build_geocoder() -> Geocoder:
             (GEONAMES, geonames),
             (GAZETTEER, places.aliases),
             (NOMINATIM, NominatimLookup(NOMINATIM_CACHE)),
-        ]
+        ],
+        overrides,
     )
 
 
@@ -139,7 +149,12 @@ def geocoded_share(cleaning: CleaningReport, geocoding: GeocodeReport) -> str:
     return f"{share:.2%}"
 
 
-def render_report(cleaning: CleaningReport, geocoding: GeocodeReport, source: Path) -> str:
+def render_report(
+    cleaning: CleaningReport,
+    geocoding: GeocodeReport,
+    source: Path,
+    overrides: dict[tuple[str, str], Override],
+) -> str:
     lines = [
         "# Station data quality report",
         "",
@@ -164,15 +179,35 @@ def render_report(cleaning: CleaningReport, geocoding: GeocodeReport, source: Pa
         "The file has no coordinates and its addresses are mostly highway exits, so",
         "each station is placed at its city. A city name is only used when it points",
         "to one place in its state; ambiguous or unknown names are never guessed but",
-        "listed in `geocode_review.csv` with every candidate place.",
+        "listed in `geocode_review.csv` with every candidate place. A person picks the",
+        "right one (the stations' highway addresses usually decide it) and records it,",
+        "with the reason, in `geocode_overrides.csv`.",
         "",
         "| Source | Stations |",
         "|---|---:|",
         *(f"| {label} | {geocoding.by_source[key]:,} |" for key, label in SOURCE_LABELS.items()),
         f"| Waiting for review (left out) | {sum(map(len, geocoding.unmatched.values())):,} |",
+        f"| *of the geocoded: placed by a reviewed override* | {geocoding.overridden.total():,} |",
         f"| **Geocoded** | **{geocoding.by_source.total():,}"
         f" ({geocoded_share(cleaning, geocoding)})** |",
     ]
+    if geocoding.overridden:
+        lines += [
+            "",
+            "### Placed by reviewed overrides",
+            "",
+            "| City | State | Stations | Coordinates from | Reason |",
+            "|---|---|---:|---|---|",
+        ]
+        for o, n in sorted(geocoding.overridden.items()):
+            lines.append(
+                f"| {o.city} | {o.state} | {n:,} | {SOURCE_LABELS[o.match.source]} | {o.reason} |"
+            )
+    unused_overrides = [o for o in overrides.values() if o not in geocoding.overridden]
+    if unused_overrides:
+        lines += ["", "### Unused overrides", "", "No station is in these cities any more;"]
+        lines += ["their rows can be removed from `geocode_overrides.csv`.", ""]
+        lines += [f"- {o.city}, {o.state}" for o in unused_overrides]
     if geocoding.unmatched:
         lines += [
             "",
@@ -197,19 +232,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
     parser.add_argument("--review", type=Path, default=DEFAULT_REVIEW)
     parser.add_argument(
+        "--overrides", type=Path, help=f"reviewed overrides (default: {DEFAULT_OVERRIDES.name})"
+    )
+    parser.add_argument(
         "--strict", action="store_true", help="exit with status 1 if any city needs review"
     )
     args = parser.parse_args(argv)
 
     stations, cleaning = clean(read_rows(args.input))
-    geocoder = build_geocoder()
+    # Only the default file may be absent; a path given explicitly must exist.
+    overrides_path = args.overrides or DEFAULT_OVERRIDES
+    overrides = {}
+    if args.overrides or overrides_path.exists():
+        # utf-8-sig: the file is hand-edited, and Excel saves CSV with a BOM.
+        with overrides_path.open(newline="", encoding="utf-8-sig") as handle:
+            overrides = read_overrides(handle)
+    geocoder = build_geocoder(overrides)
     geocoded, geocoding = geocode_stations(stations, geocoder)
 
     for path in (args.output, args.report, args.review):
         path.parent.mkdir(parents=True, exist_ok=True)
     write_stations(args.output, geocoded)
     write_review(args.review, geocoding, geocoder)
-    report = render_report(cleaning, geocoding, args.input)
+    report = render_report(cleaning, geocoding, args.input, overrides)
     args.report.write_text(report, encoding="utf-8", newline="\n")
     print(
         f"{cleaning.rows_read:,} rows -> {cleaning.stations:,} unique US stations"

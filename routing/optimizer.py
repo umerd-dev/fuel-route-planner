@@ -24,6 +24,8 @@ RANGE_MILES = 500
 MPG = 10
 ORIGIN_SNAP_MILES = 25
 CENT = Decimal("0.01")
+NO_STATION_NEAR_ORIGIN = "no_station_near_origin"
+GAP_EXCEEDS_RANGE = "gap_exceeds_range"
 
 
 def _decimal(value: Decimal | float | int) -> Decimal:
@@ -80,6 +82,21 @@ class FuelPlan:
         return _money(sum((p.gallons * p.candidate.price for p in self.purchases), Decimal(0)))
 
 
+class NoFeasiblePlan(Exception):
+    """No sequence of purchases reaches the destination.
+
+    ``gap_start_mile``-``gap_end_mile`` is the stretch the truck cannot
+    cover: no station near the origin, or two stations (or a station and
+    the destination) further apart than the range.
+    """
+
+    def __init__(self, reason: str, gap_start_mile: Decimal, gap_end_mile: Decimal) -> None:
+        self.reason = reason
+        self.gap_start_mile = gap_start_mile
+        self.gap_end_mile = gap_end_mile
+        super().__init__(f"{reason}: no fuel between mile {gap_start_mile} and {gap_end_mile}")
+
+
 @dataclass(frozen=True)
 class _Node:
     mile: Decimal
@@ -116,6 +133,8 @@ def plan_fuel(
     station within ``origin_snap_miles`` of the origin, where it really is:
     a driver fills up near where they set off. With ``start_fuel_gallons``,
     the truck starts at mile 0 with that fuel.
+
+    Raises NoFeasiblePlan when some stretch is longer than the range.
     """
     distance, snap = _decimal(distance_miles), _decimal(origin_snap_miles)
     range_miles, mpg = _decimal(range_miles), _decimal(mpg)
@@ -140,7 +159,8 @@ def plan_fuel(
             return FuelPlan(())
         near = [node for node in stations if node.mile <= snap]
         if not near:
-            raise ValueError("no station near the origin")
+            gap_end = stations[0].mile if stations else distance
+            raise NoFeasiblePlan(NO_STATION_NEAR_ORIGIN, Decimal(0), gap_end)
         # Ties go to the station further along: same price, less to buy.
         start = min(near, key=lambda node: (node.price, -node.mile))
         nodes = [node for node in stations if node.mile >= start.mile]
@@ -157,7 +177,7 @@ def plan_fuel(
         reach = here.mile + (fuel if here is origin else range_miles)
         window = range(i + 1, bisect_right(miles, reach))  # nodes are sorted by mile
         if not window:
-            raise ValueError(f"no fuel within range of mile {here.mile}")
+            raise NoFeasiblePlan(GAP_EXCEEDS_RANGE, here.mile, nodes[i + 1].mile)
         # Everything is cheaper than the origin, and its window lies within
         # the tank, so it never buys.
         cheaper = next((j for j in window if nodes[j].price < here.price), None)

@@ -1,0 +1,13 @@
+# Development overrides, applied automatically by `docker compose up`.
+# Builds the dev image (test tools included), mounts the source tree for
+# live reload and runs Django's dev server.
+services:
+  web:
+    image: fuel-route-planner-web:dev
+    build:
+      target: dev
+    command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+    environment:
+      DJANGO_DEBUG: "true"
+    volumes:
+      - .:/app

@@ -32,36 +32,40 @@ Source: `fuel-prices-for-be-assessment.csv`
 
 The file has no coordinates and its addresses are mostly highway exits, so
 each station is placed at its city. A city name is only used when it points
-to one place in its state; ambiguous names are left unmatched, not guessed.
+to one place in its state; ambiguous or unknown names are never guessed but
+listed in `geocode_review.csv` with every candidate place. A person picks the
+right one (the stations' highway addresses usually decide it) and records it,
+with the reason, in `geocode_overrides.csv`.
 
 | Source | Stations |
 |---|---:|
-| US Census Gazetteer | 6,417 |
-| GeoNames | 178 |
+| US Census Gazetteer | 6,425 |
+| GeoNames | 193 |
 | Nominatim (OpenStreetMap) | 8 |
-| Unmatched (left out) | 23 |
-| **Geocoded** | **6,603 (99.65%)** |
+| Waiting for review (left out) | 0 |
+| *of the geocoded: placed by a reviewed override* | 23 |
+| **Geocoded** | **6,626 (100.00%)** |
 
-### Unmatched cities
+### Placed by reviewed overrides
 
-| City | State | Stations |
-|---|---|---:|
-| Antioch | TN | 2 |
-| Casco | MI | 1 |
-| Cedar Grove | TN | 1 |
-| Chesterfield | VA | 1 |
-| Clear Brook | VA | 2 |
-| Denmark | TN | 1 |
-| Fairfield | NJ | 1 |
-| Hot Springs National Park | AR | 1 |
-| Irvington | AL | 1 |
-| Ivydale | WV | 1 |
-| Knoxville | AL | 1 |
-| Lewis | NY | 1 |
-| Liberty | PA | 1 |
-| Mount Nebo | WV | 2 |
-| Newburg | PA | 1 |
-| Pueblo Of Acoma | NM | 1 |
-| Rosedale | VA | 1 |
-| Taylor | MO | 2 |
-| Wilmington | IL | 1 |
+| City | State | Stations | Coordinates from | Reason |
+|---|---|---:|---|---|
+| Antioch | TN | 2 | GeoNames | I-24 exit 62: Antioch in Davidson County (geonameid 4602804); the other 11 Antiochs in TN are off I-24 |
+| Casco | MI | 1 | US Census Gazetteer | I-94 exit 257: Casco township in St. Clair County; the other is in Allegan County, on I-196 |
+| Cedar Grove | TN | 1 | GeoNames | I-40 exit 101 (SR-104): Cedar Grove in Carroll County (geonameid 4612097); the other 13 are off I-40 |
+| Chesterfield | VA | 1 | GeoNames | SR-10 & SR-145 meet at Chesterfield Court House, Chesterfield County (geonameid 4752250) |
+| Clear Brook | VA | 2 | GeoNames | I-81 exits 321 and 323: Clear Brook in Frederick County (geonameid 4753060); Clearbrook in Roanoke County is off I-81 there |
+| Denmark | TN | 1 | GeoNames | I-40 exit 68 (SR-138): Denmark in Madison County (geonameid 4617839); the other is in Houston County, off I-40 |
+| Fairfield | NJ | 1 | US Census Gazetteer | I-80 exit 47B: Fairfield township in Essex County; the other is in Cumberland County, far from I-80 |
+| Hot Springs National Park | AR | 1 | US Census Gazetteer | Postal name of Hot Springs (US-270): Census place Hot Springs city |
+| Irvington | AL | 1 | GeoNames | I-10 exit 10: Irvington in Mobile County (geonameid 4069260); the other is in Lawrence County, far from I-10 |
+| Ivydale | WV | 1 | GeoNames | I-79 exit 40 (SR-16 to Ivydale): Ivydale in Clay County (geonameid 4809983); the other is in Kanawha County |
+| Knoxville | AL | 1 | GeoNames | I-20/I-59 exit 52 (US-11/US-43): Knoxville in Greene County (geonameid 4071132); the other is in Calhoun County, 80 mi away |
+| Lewis | NY | 1 | US Census Gazetteer | I-87 exit 32: Lewis town in Essex County; the other is in Lewis County, far from I-87 |
+| Liberty | PA | 1 | US Census Gazetteer | US-15 & SR-414 meet at Liberty borough, Tioga County; the other Libertys are off US-15 |
+| Mount Nebo | WV | 2 | GeoNames | US-19 & SR-129: Mount Nebo in Nicholas County (geonameid 4815651); the other is in Preston County, 100 mi away |
+| Newburg | PA | 1 | US Census Gazetteer | I-76 (PA Turnpike): Newburg borough in Cumberland County is the only Newburg near the Turnpike |
+| Pueblo Of Acoma | NM | 1 | US Census Gazetteer | I-40 exit 102 (Sky City Travel Center): Census place Acomita Lake CDP on Acoma Pueblo land; the Acoma mesa is 13 mi south of I-40 |
+| Rosedale | VA | 1 | GeoNames | US-19 & SR-80: Rosedale in Russell County (geonameid 4782907); the other is in Stafford County, off US-19 |
+| Taylor | MO | 2 | GeoNames | US-61 & SR-6 and US-24: Taylor in Marion County (geonameid 4411294); the Census Taylor townships are elsewhere in MO |
+| Wilmington | IL | 1 | US Census Gazetteer | I-55 exit 240: Wilmington city in Will County; Wilmington village is in Greene County, 150 mi away |

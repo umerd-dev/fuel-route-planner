@@ -16,9 +16,12 @@ miles of range, and only the reported gallons and costs are derived (costs
 rounded to cents).
 """
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
+RANGE_MILES = 500
+MPG = 10
 CENT = Decimal("0.01")
 
 
@@ -74,3 +77,84 @@ class FuelPlan:
         It can differ from the sum of the rounded stop costs by a cent.
         """
         return _money(sum((p.gallons * p.candidate.price for p in self.purchases), Decimal(0)))
+
+
+@dataclass(frozen=True)
+class _Node:
+    mile: Decimal
+    price: Decimal
+    candidate: Candidate | None = None  # None: the destination
+
+
+def _station_nodes(candidates: list[Candidate], distance: Decimal) -> list[_Node]:
+    """One node per mile before the destination, keeping the cheapest station there.
+
+    Equal prices at one mile keep either; they are interchangeable.
+    """
+    cheapest: dict[Decimal, Candidate] = {}
+    for candidate in candidates:
+        mile = max(candidate.mile, Decimal(0))  # a hair before the start
+        best = cheapest.get(mile)
+        if mile < distance and (best is None or candidate.price < best.price):
+            cheapest[mile] = candidate
+    return [_Node(mile, c.price, c) for mile, c in sorted(cheapest.items())]
+
+
+def plan_fuel(
+    candidates: list[Candidate],
+    distance_miles: Decimal | float,
+    *,
+    range_miles: Decimal | int = RANGE_MILES,
+    mpg: Decimal | int = MPG,
+) -> FuelPlan:
+    """The cheapest purchases that get the truck to ``distance_miles``.
+
+    The tank starts empty at the first station, which must be at mile 0.
+    """
+    distance = _decimal(distance_miles)
+    range_miles, mpg = _decimal(range_miles), _decimal(mpg)
+    if not all(v.is_finite() for v in (distance, range_miles, mpg)):
+        raise ValueError("arguments must be finite numbers")
+    if distance < 0 or range_miles <= 0 or mpg <= 0:
+        raise ValueError("distance must be >= 0, range and mpg > 0")
+
+    # The destination's fuel is free, so it is always "cheaper" and the
+    # truck arrives empty.
+    destination = _Node(distance, Decimal(0))
+    if distance == 0:
+        return FuelPlan(())
+    nodes = _station_nodes(candidates, distance)
+    if not nodes or nodes[0].mile != 0:
+        raise ValueError("no station at the origin")
+    nodes.append(destination)
+    miles = [node.mile for node in nodes]
+
+    purchases: list[Purchase] = []
+    # Fuel is tracked in miles of range, so tank levels stay exact for any
+    # mpg; gallons are worked out only for what is reported.
+    i, fuel = 0, Decimal(0)  # fuel: miles the tank can still cover
+    while nodes[i] is not destination:
+        here = nodes[i]
+        reach = here.mile + range_miles
+        window = range(i + 1, bisect_right(miles, reach))  # nodes are sorted by mile
+        if not window:
+            raise ValueError(f"no fuel within range of mile {here.mile}")
+        cheaper = next((j for j in window if nodes[j].price < here.price), None)
+        if cheaper is not None:
+            target = cheaper
+            buy = max(Decimal(0), nodes[target].mile - here.mile - fuel)
+        else:
+            # Nothing cheaper within reach: every gallon needed for the next
+            # range costs at least this much, so fill up. Ties go to the
+            # station further along (same price, fewer stops).
+            target = min(window, key=lambda j: (nodes[j].price, -nodes[j].mile))
+            buy = range_miles - fuel
+        if buy > 0:
+            gallons = buy / mpg
+            purchases.append(
+                Purchase(here.candidate, fuel / mpg, gallons, _money(gallons * here.price))
+            )
+        fuel += buy - (nodes[target].mile - here.mile)
+        i = target
+
+    return FuelPlan(tuple(purchases))

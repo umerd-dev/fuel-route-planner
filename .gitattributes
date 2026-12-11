@@ -1,0 +1,3 @@
+# Store text files with LF line endings and check them out as LF, so
+# shell scripts run inside Linux containers even on Windows.
+* text=auto eol=lf

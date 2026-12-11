@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Project-specific ---
+# Geocoding cache produced by scripts/build_stations.py
+scripts/.geocode_cache.json
+# Downloaded gazetteer source files
+scripts/.cache/
+# Collected static files
+staticfiles/

@@ -12,6 +12,8 @@ margin a 500-mile range leaves. So miles are measured here, in true
 - ``segments`` cuts it into pieces (at most 50 miles in the app's
   settings): one index-friendly ``ST_DWithin`` per piece finds the stations
   near the route.
+- ``simplify`` drops points that do not change the shape, so those pieces
+  stay small.
 
 Pure numpy and GEOS; no database.
 """
@@ -27,6 +29,9 @@ from django.contrib.gis.geos import GEOSGeometry, LineString
 from stations.geocoding import EARTH_RADIUS_MILES, Point
 
 RESAMPLE_MILES = 0.5
+# About 100 m: well inside the corridor, and it shrinks a long route's line
+# from tens of thousands of points to a few thousand.
+SIMPLIFY_DEGREES = 0.001
 
 
 def great_circle_miles(lat1, lng1, lat2, lng2) -> np.ndarray:
@@ -136,3 +141,15 @@ def segments(line: RouteLine, max_miles: float) -> list[LineString]:
     return [
         linestring(lat[start : end + 1], lng[start : end + 1]) for start, end in pairwise(edges)
     ]
+
+
+def simplify(line: RouteLine, tolerance_degrees: float = SIMPLIFY_DEGREES) -> RouteLine:
+    """Drop points within ``tolerance_degrees`` of the line through the rest
+    (Douglas-Peucker). Each kept point keeps its original mileage, so the
+    result can be cut into segments by true route miles.
+    """
+    # Each point's mileage rides along as its Z value: Douglas-Peucker works
+    # in 2D and keeps the Z of every point it keeps.
+    shape = linestring(line.lat, line.lng, line.miles)
+    kept = np.asarray(shape.simplify(tolerance_degrees, preserve_topology=False).coords)
+    return RouteLine(kept[:, 1], kept[:, 0], kept[:, 2])

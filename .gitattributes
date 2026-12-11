@@ -1,3 +1,7 @@
 # Store text files with LF line endings and check them out as LF, so
 # shell scripts run inside Linux containers even on Windows.
 * text=auto eol=lf
+
+# Recorded routing responses: large, machine-written JSON. Keep them out of
+# diffs and out of GitHub's language statistics.
+tests/fixtures/routes/**/*.json -diff linguist-generated=true

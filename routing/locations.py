@@ -1,17 +1,23 @@
 """Turn the start and finish the user typed into points in the USA.
 
-Two forms, neither needing a network call:
+In order of cost:
 
-1. ``lat,lng``: used as given.
+1. ``lat,lng``: used as given (no call).
 2. ``City, ST`` (or ``City, State``): looked up in the Census places the
-   app ships with. A name must point to one place in its state.
+   app ships with (no call). A name that is ambiguous within its state, or
+   not a Census place, goes to step 3, which must agree on the state.
+3. Anything else: the geocoding provider (one call, cached for 30 days).
 """
 
+import hashlib
 import re
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
+from django.core.cache import cache as django_cache
+
+from routing.clients import GeocodingClient
 from stations.cleaning import CONTIGUOUS_US_STATES
 from stations.dataset import GAZETTEER
 from stations.geocoding import Geocoder, Point, read_census_gazetteer
@@ -20,6 +26,9 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 PLACES_PATH = DATA_DIR / "places.txt"
 
 MAX_LENGTH = 200
+GEOCODE_TTL = 30 * 24 * 3600
+GEOCODE_MISS_TTL = 24 * 3600
+_MISS = "miss"  # cached when the provider found nothing
 
 COORDINATES = re.compile(r"\s*([+-]?\d{1,3}(?:\.\d+)?)\s*,\s*([+-]?\d{1,3}(?:\.\d+)?)\s*")
 
@@ -60,7 +69,8 @@ class LocationNotFound(LocationError):
 class Location:
     point: Point
     label: str
-    source: str  # "coordinates" or "gazetteer"
+    source: str  # "coordinates", "gazetteer" or "geocoder"
+    api_call: bool = False  # True when the geocoder was called (not cached)
 
 
 @cache
@@ -90,8 +100,13 @@ def split_place(text: str) -> tuple[str, str, bool] | None:
     return None
 
 
-def resolve(text: str) -> Location:
-    """The point ``text`` names, or a LocationError."""
+def resolve(text: str, geocoder: GeocodingClient | None) -> Location:
+    """The point ``text`` names, or a LocationError. ``geocoder`` may be
+    None (no provider configured).
+
+    When the geocoder is called, its failures (ProviderError,
+    ProviderTimeout) are raised as they are.
+    """
     text = " ".join(text.split())
     if not text:
         raise InvalidLocation("location is empty")
@@ -101,14 +116,41 @@ def resolve(text: str) -> Location:
         return from_coordinates(float(match[1]), float(match[2]))
 
     place = split_place(text)
+    state = ""
     if place:
-        city, region, _ = place
-        if region in CONTIGUOUS_US_STATES and city and (found := places().geocode(city, region)):
-            return Location(found.point, f"{city}, {region}", "gazetteer")
-    raise LocationNotFound(f'"{text}" is not a known city; use "City, ST" or "lat,lng"')
+        city, region, comma = place
+        if region in CONTIGUOUS_US_STATES:
+            if city and (found := places().geocode(city, region)):
+                return Location(found.point, f"{city}, {region}", "gazetteer")
+            # "City, ST": the geocoder must agree on the state. Without a
+            # comma the last word may be a street suffix ("12 Oak Ct").
+            state = region if comma else ""
+    return from_geocoder(text, state, geocoder)
 
 
 def from_coordinates(lat: float, lng: float) -> Location:
     if not (-90 <= lat <= 90 and -180 <= lng <= 180):
         raise InvalidLocation("latitude must be within ±90 and longitude within ±180")
     return Location(Point(lat, lng), f"{lat:.5f},{lng:.5f}", "coordinates")
+
+
+def from_geocoder(text: str, state: str, geocoder: GeocodingClient | None) -> Location:
+    if geocoder is None:
+        raise LocationNotFound(
+            f'"{text}" is not a known city; use "City, ST" or "lat,lng" '
+            "(free-text search needs ORS_API_KEY)"
+        )
+    key = "geocode:v1:" + hashlib.sha256(text.casefold().encode()).hexdigest()
+    cached = django_cache.get(key)
+    api_call = cached is None
+    if api_call:
+        result = geocoder.geocode(text)
+        django_cache.set(key, result or _MISS, GEOCODE_TTL if result else GEOCODE_MISS_TTL)
+    else:
+        result = None if cached == _MISS else cached
+
+    if result is None or not result.precise:
+        raise LocationNotFound(f'no place found for "{text}"')
+    if state and result.state != state:
+        raise LocationNotFound(f'no place found for "{text}"')
+    return Location(result.point, result.label, "geocoder", api_call)

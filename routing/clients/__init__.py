@@ -1,8 +1,9 @@
 """Routing and geocoding providers, chosen from the settings.
 
 With ``ORS_API_KEY`` set, routes come from OpenRouteService's truck
-profile, falling back to the public OSRM server when ORS fails. Without a
-key, routes come from OSRM (car profile).
+profile, falling back to the public OSRM server when ORS fails, and free
+text is geocoded by ORS. Without a key, routes come from OSRM (car
+profile) and there is no geocoder.
 """
 
 import logging
@@ -20,7 +21,7 @@ from routing.clients.base import (
     RoutingError,
 )
 from routing.clients.http import shared_http_client
-from routing.clients.ors import OrsRoutingClient
+from routing.clients.ors import OrsGeocodingClient, OrsRoutingClient
 from routing.clients.osrm import OsrmRoutingClient
 from stations.geocoding import Point
 
@@ -34,6 +35,7 @@ __all__ = [
     "Route",
     "RoutingClient",
     "RoutingError",
+    "geocoding_client",
     "routing_client",
 ]
 
@@ -64,3 +66,9 @@ def routing_client() -> RoutingClient:
         return osrm
     ors = OrsRoutingClient(settings.ORS_API_KEY, settings.ORS_BASE_URL, shared_http_client())
     return FallbackRoutingClient(ors, osrm)
+
+
+def geocoding_client() -> GeocodingClient | None:
+    if not settings.ORS_API_KEY:
+        return None
+    return OrsGeocodingClient(settings.ORS_API_KEY, settings.ORS_GEOCODE_URL, shared_http_client())

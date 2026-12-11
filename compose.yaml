@@ -1,0 +1,45 @@
+# Production-like stack. `docker compose up` also applies
+# compose.override.yaml (development). For production-like only:
+#   docker compose -f compose.yaml up --build
+name: fuel-route-planner
+
+services:
+  db:
+    image: postgis/postgis:18-3.7
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fuel}
+      POSTGRES_USER: ${POSTGRES_USER:-fuel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fuel-local-only}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+      start_interval: 1s
+
+  web:
+    image: fuel-route-planner-web:runtime
+    build:
+      context: .
+      target: runtime
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DJANGO_DEBUG: "false"
+      # From the shell or the project .env; required when DEBUG is false.
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-}
+      DATABASE_URL: postgis://${POSTGRES_USER:-fuel}:${POSTGRES_PASSWORD:-fuel-local-only}@db:5432/${POSTGRES_DB:-fuel}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+
+volumes:
+  pgdata:

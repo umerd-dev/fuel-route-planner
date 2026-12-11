@@ -17,21 +17,20 @@ CSV = """OPIS Truckstop ID,Truckstop Name,Address,City,State,Rack ID,Retail Pric
 
 @pytest.fixture
 def offline_geocoder(monkeypatch):
-    """Knows Gila Bend only, so Tomah is reported as unmatched."""
+    """Knows Gila Bend only, so Tomah needs review."""
     index = PlaceIndex()
     index.add("GILABEND", "AZ", Point(32.947, -112.717))
-    monkeypatch.setattr(
-        build_stations, "build_geocoder", lambda: Geocoder([(GAZETTEER, index.lookup)])
-    )
+    monkeypatch.setattr(build_stations, "build_geocoder", lambda: Geocoder([(GAZETTEER, index)]))
 
 
 def test_main_writes_dataset_and_report(tmp_path, capsys, offline_geocoder):
     prices = tmp_path / "prices.csv"
     prices.write_text(CSV)
-    output, report = tmp_path / "out" / "stations.csv", tmp_path / "out" / "report.md"
+    out = tmp_path / "out"
+    output, report, review = out / "stations.csv", out / "report.md", out / "review.csv"
 
     args = ["--input", str(prices), "--output", str(output), "--report", str(report)]
-    assert main(args) == 0
+    assert main([*args, "--review", str(review)]) == 0
 
     (row,) = csv.DictReader(output.open(encoding="utf-8"))
     assert row == {
@@ -54,4 +53,12 @@ def test_main_writes_dataset_and_report(tmp_path, capsys, offline_geocoder):
     assert "| US Census Gazetteer | 1 |" in text
     assert "| **Geocoded** | **1 (50.00%)** |" in text
     assert "| Tomah | WI | 1 |" in text
-    assert "5 rows -> 2 unique US stations -> 1 geocoded (50.00%)" in capsys.readouterr().out
+    assert list(csv.reader(review.open(encoding="utf-8"))) == [
+        ["city", "state", "stations", "source", "candidate", "lat", "lng"],
+        ["Tomah", "WI", "9 KWIK TRIP #796 (I-94, EXIT 143)", "", "", "", ""],
+    ]
+    printed = capsys.readouterr().out
+    assert "5 rows -> 2 unique US stations -> 1 geocoded (50.00%)" in printed
+    assert "Cities waiting for review: 1" in printed
+
+    assert main([*args, "--review", str(review), "--strict"]) == 1

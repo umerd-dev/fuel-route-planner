@@ -106,10 +106,7 @@ def test_read_census_gazetteer_prefers_incorporated_places():
         "GA|3|Augusta-Richmond County consolidated government (balance)|33.36|-82.07\n"
     )
     index = read_census_gazetteer(io.StringIO(text))
-    geocoder = Geocoder(
-        ("census", lookup)
-        for lookup in (index.names.lookup, index.cdps.lookup, index.aliases.lookup)
-    )
+    geocoder = Geocoder(("census", source) for source in (index.names, index.cdps, index.aliases))
 
     assert geocoder.geocode("Marion", "IN") == Match(Point(40.549986, -85.66042), "census")
     assert geocoder.geocode("Augusta", "GA") == Match(Point(33.36, -82.07), "census")
@@ -138,7 +135,7 @@ def test_read_geonames_keeps_only_populated_places():
 def test_geocoder_tries_sources_in_order():
     first, second = PlaceIndex(), PlaceIndex()
     second.add("BREEZEWOOD", "PA", Point(40.0, -78.0))
-    geocoder = Geocoder([("gazetteer", first.lookup), ("geonames", second.lookup)])
+    geocoder = Geocoder([("gazetteer", first), ("geonames", second)])
 
     assert geocoder.geocode("Breezewood", "PA") == Match(Point(40.0, -78.0), "geonames")
     assert geocoder.geocode("Nowhere", "PA") is None
@@ -149,7 +146,7 @@ def test_geocoder_stops_at_an_ambiguous_name():
     strong.add("MARION", "OH", Point(40.59, -83.13))
     strong.add("MARION", "OH", Point(39.20, -81.50))  # ~130 miles away
     weak.add("MARION", "OH", Point(39.20, -81.50))
-    geocoder = Geocoder([("gazetteer", strong.lookup), ("geonames", weak.lookup)])
+    geocoder = Geocoder([("gazetteer", strong), ("geonames", weak)])
 
     assert geocoder.geocode("Marion", "OH") is None
 
@@ -171,11 +168,11 @@ def test_nominatim_returns_in_state_result_and_caches_it(tmp_path, no_sleep):
     route = respx.get(NominatimLookup.URL).respond(
         json=[nominatim_result(39.0, -77.0, "VA"), nominatim_result(36.2, -86.8, "TN")]
     )
-    lookup = NominatimLookup(cache, min_interval=0)
+    nominatim = NominatimLookup(cache, min_interval=0)
 
-    assert lookup("Joelton", "TN") == Point(36.2, -86.8)
-    assert lookup("Joelton", "TN") == Point(36.2, -86.8)
-    assert NominatimLookup(cache)("Joelton", "TN") == Point(36.2, -86.8)
+    assert nominatim.lookup("Joelton", "TN") == Point(36.2, -86.8)
+    assert nominatim.lookup("Joelton", "TN") == Point(36.2, -86.8)
+    assert NominatimLookup(cache).lookup("Joelton", "TN") == Point(36.2, -86.8)
 
     assert route.call_count == 1
     request = route.calls.last.request
@@ -198,10 +195,10 @@ def test_nominatim_returns_in_state_result_and_caches_it(tmp_path, no_sleep):
 def test_nominatim_caches_no_answer(tmp_path, no_sleep, results):
     cache = tmp_path / "cache.json"
     route = respx.get(NominatimLookup.URL).respond(json=results)
-    lookup = NominatimLookup(cache, min_interval=0)
+    nominatim = NominatimLookup(cache, min_interval=0)
 
-    assert lookup("Mount Nebo", "WV") is None
-    assert lookup("Mount Nebo", "WV") is None
+    assert nominatim.lookup("Mount Nebo", "WV") is None
+    assert nominatim.lookup("Mount Nebo", "WV") is None
     assert route.call_count == 1
     assert json.loads(cache.read_text()) == {"Mount Nebo, WV": None}
 
@@ -215,9 +212,9 @@ def test_nominatim_retries_rate_limits_and_timeouts(tmp_path, no_sleep):
             httpx.Response(200, json=[nominatim_result(40.0, -78.0, "PA")]),
         ]
     )
-    lookup = NominatimLookup(tmp_path / "cache.json", min_interval=1)
+    nominatim = NominatimLookup(tmp_path / "cache.json", min_interval=1)
 
-    assert lookup("Breezewood", "PA") == Point(40.0, -78.0)
+    assert nominatim.lookup("Breezewood", "PA") == Point(40.0, -78.0)
     assert route.call_count == 3
     assert [s for s in no_sleep if s >= 2] == [2, 4]  # backoff between attempts
 
@@ -226,10 +223,10 @@ def test_nominatim_retries_rate_limits_and_timeouts(tmp_path, no_sleep):
 def test_nominatim_gives_up_without_caching(tmp_path, no_sleep):
     cache = tmp_path / "cache.json"
     respx.get(NominatimLookup.URL).respond(503)
-    lookup = NominatimLookup(cache, min_interval=0)
+    nominatim = NominatimLookup(cache, min_interval=0)
 
     with pytest.raises(httpx.HTTPStatusError):
-        lookup("Breezewood", "PA")
+        nominatim.lookup("Breezewood", "PA")
     assert not cache.exists()
 
 
@@ -238,9 +235,9 @@ def test_nominatim_waits_between_requests(tmp_path, no_sleep, monkeypatch):
     monkeypatch.setattr(geocoding.time, "monotonic", lambda: next(clock))
     with respx.mock:
         respx.get(NominatimLookup.URL).respond(json=[])
-        lookup = NominatimLookup(tmp_path / "cache.json", min_interval=1)
-        lookup("A", "PA")
-        lookup("B", "PA")
+        nominatim = NominatimLookup(tmp_path / "cache.json", min_interval=1)
+        nominatim.lookup("A", "PA")
+        nominatim.lookup("B", "PA")
 
     assert no_sleep == [pytest.approx(0.9)]  # last request ended at 100.2
 
@@ -253,12 +250,14 @@ def test_geocode_sources_match_model_choices():
 
 def test_geocode_stations_looks_up_each_city_once():
     calls = []
-    index = PlaceIndex()
-    index.add("TOMAH", "WI", Point(43.98, -90.50))
 
-    def lookup(city, state):
-        calls.append((city, state))
-        return index.lookup(city, state)
+    class CountingIndex(PlaceIndex):
+        def lookup(self, city, state):
+            calls.append((city, state))
+            return super().lookup(city, state)
+
+    index = CountingIndex()
+    index.add("TOMAH", "WI", Point(43.98, -90.50))
 
     stations = [
         StationRecord(1, "A", "I-94", "Tomah", "WI", None, Decimal("3.1")),
@@ -268,7 +267,7 @@ def test_geocode_stations_looks_up_each_city_once():
         StationRecord(5, "E", "I-1", "NOWHERE", "WI", None, Decimal("3.5")),
     ]
 
-    geocoded, report = geocode_stations(stations, Geocoder([("gazetteer", lookup)]))
+    geocoded, report = geocode_stations(stations, Geocoder([("gazetteer", index)]))
 
     assert calls == [("Tomah", "WI"), ("Nowhere", "WI")]
     assert geocoded[1] == GeocodedStation(
@@ -276,4 +275,4 @@ def test_geocode_stations_looks_up_each_city_once():
     )
     assert [s.opis_id for s in geocoded] == [1, 2, 4]
     assert report.by_source == {"gazetteer": 3}
-    assert report.unmatched == {("Nowhere", "WI"): 2}
+    assert report.unmatched == {("Nowhere", "WI"): [stations[2], stations[4]]}

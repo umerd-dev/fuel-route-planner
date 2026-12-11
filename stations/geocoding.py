@@ -6,7 +6,8 @@ exits, so stations are placed at their city. Sources are tried in order
 points to one location in its state: Pennsylvania alone has many
 "Washington" townships, and a wrong guess would put a station hundreds of
 miles from its real exit. Cities no source can place are listed with their
-candidates for a person to review.
+candidates for a person to review; the place they pick goes into a reviewed
+overrides file, which is checked before every source.
 
 No Django, used by ``scripts/build_stations.py``.
 """
@@ -25,12 +26,13 @@ from typing import IO, NamedTuple, Protocol
 
 import httpx
 
-from stations.cleaning import StationRecord
+from stations.cleaning import CONTIGUOUS_US_STATES, StationRecord
 from stations.dataset import GeocodedStation
 
 GAZETTEER = "gazetteer"
 GEONAMES = "geonames"
 NOMINATIM = "nominatim"
+SOURCES = frozenset({GAZETTEER, GEONAMES, NOMINATIM})
 
 # Two entries with the same name closer than this are the same place.
 AMBIGUITY_MILES = 25
@@ -61,6 +63,19 @@ class Point(NamedTuple):
 class Match(NamedTuple):
     point: Point
     source: str
+
+
+class Override(NamedTuple):
+    """A reviewed decision: where a city is, and why.
+
+    ``match.source`` names where the coordinates were copied from (the
+    chosen candidate's Census or GeoNames entry).
+    """
+
+    city: str
+    state: str
+    match: Match
+    reason: str
 
 
 class Candidate(NamedTuple):
@@ -284,17 +299,119 @@ class NominatimLookup:
             self._last_request = time.monotonic()
 
 
+OVERRIDE_COLUMNS = ("city", "state", "lat", "lng", "source", "reason")
+# Contiguous USA bounding box: catches swapped or mistyped coordinates.
+_LAT_RANGE, _LNG_RANGE = (24.0, 50.0), (-125.0, -66.0)
+
+
+def _override_problem(
+    city: str, state: str, point: Point | None, source: str, reason: str
+) -> str | None:
+    if not city:
+        return "missing city"
+    if state not in CONTIGUOUS_US_STATES:
+        return "state is not in the contiguous USA"
+    if source not in SOURCES:
+        return f"source must be one of {sorted(SOURCES)}"
+    if not reason:
+        return "missing reason"
+    if point is None:
+        return "lat and lng must be numbers"
+    if (
+        not _LAT_RANGE[0] <= point.lat <= _LAT_RANGE[1]
+        or not _LNG_RANGE[0] <= point.lng <= _LNG_RANGE[1]
+    ):
+        return "coordinates are outside the contiguous USA"
+    return None
+
+
+def read_overrides(handle: IO[str]) -> dict[tuple[str, str], Override]:
+    """Read the reviewed overrides file, keyed like a lookup.
+
+    Each row says where a city is and why (usually the highway in its
+    stations' addresses). Rows are validated strictly: a typo here would put
+    stations in the wrong place with no other check to catch it.
+    """
+    reader = csv.DictReader(handle, restval="")  # short rows get empty fields
+    missing = set(OVERRIDE_COLUMNS) - set(reader.fieldnames or ())
+    if missing:
+        raise ValueError(f"geocode overrides are missing columns: {sorted(missing)}")
+    overrides: dict[tuple[str, str], Override] = {}
+    for line, row in enumerate(reader, start=2):
+        city, state = row["city"].strip(), row["state"].strip()
+        source, reason = row["source"].strip(), row["reason"].strip()
+        try:
+            point = Point(float(row["lat"]), float(row["lng"]))
+        except TypeError, ValueError:
+            point = None
+        key = (normalize_place(city), state)
+        problem = _override_problem(city, state, point, source, reason)
+        if problem is None and key in overrides:
+            problem = f"duplicate of {overrides[key].city}, {state}"
+        if problem:
+            raise ValueError(f"geocode overrides line {line}: {problem}")
+        overrides[key] = Override(city, state, Match(point, source), reason)
+    return overrides
+
+
+def state_extents(*indexes: PlaceIndex) -> dict[str, tuple[float, float, float, float]]:
+    """(min lat, max lat, min lng, max lng) of every place each state has."""
+    extents: dict[str, tuple[float, float, float, float]] = {}
+    for index in indexes:
+        for (_key, state), candidates in index._candidates.items():
+            for lat, lng in (candidate.point for candidate in candidates):
+                lo_lat, hi_lat, lo_lng, hi_lng = extents.get(state, (lat, lat, lng, lng))
+                extents[state] = (
+                    min(lo_lat, lat),
+                    max(hi_lat, lat),
+                    min(lo_lng, lng),
+                    max(hi_lng, lng),
+                )
+    return extents
+
+
+def check_overrides_in_state(
+    overrides: dict[tuple[str, str], Override],
+    extents: dict[str, tuple[float, float, float, float]],
+    margin: float = 0.1,
+) -> None:
+    """Reject an override whose coordinates lie outside its own state.
+
+    Catches a row with another city's coordinates pasted in, e.g.
+    Indianapolis on an Illinois row, which no other check would notice.
+    """
+    for override in overrides.values():
+        lat, lng = override.match.point
+        lo_lat, hi_lat, lo_lng, hi_lng = extents.get(override.state, (0.0, -1.0, 0.0, -1.0))
+        if not (
+            lo_lat - margin <= lat <= hi_lat + margin and lo_lng - margin <= lng <= hi_lng + margin
+        ):
+            raise ValueError(
+                f"geocode override {override.city}, {override.state}: "
+                f"coordinates {lat}, {lng} are outside {override.state}"
+            )
+
+
 class Geocoder:
     """Try each (source name, source) in order; the first answer wins.
 
-    A source that finds the name ambiguous ends the search: a weaker source
-    with a single match would only be guessing which place is meant.
+    Reviewed overrides come first. A source that finds the name ambiguous
+    ends the search: a weaker source with a single match would only be
+    guessing which place is meant.
     """
 
-    def __init__(self, sources: Iterable[tuple[str, PlaceSource]]) -> None:
+    def __init__(
+        self,
+        sources: Iterable[tuple[str, PlaceSource]],
+        overrides: dict[tuple[str, str], Override] | None = None,
+    ) -> None:
         self.sources = list(sources)
+        self.overrides = overrides or {}
 
     def geocode(self, city: str, state: str) -> Match | None:
+        override = self.overrides.get((normalize_place(city), state))
+        if override:
+            return override.match
         for name, source in self.sources:
             try:
                 point = source.lookup(city, state)
@@ -318,6 +435,7 @@ class GeocodeReport:
     """Stations per source, and the stations of cities no source could place."""
 
     by_source: Counter[str] = field(default_factory=Counter)
+    overridden: Counter[Override] = field(default_factory=Counter)  # -> stations placed
     unmatched: dict[tuple[str, str], list[StationRecord]] = field(default_factory=dict)
 
 
@@ -343,6 +461,8 @@ def geocode_stations(
             report.unmatched.setdefault(place, []).append(station)
             continue
         report.by_source[match.source] += 1
+        if key in geocoder.overrides:
+            report.overridden[geocoder.overrides[key]] += 1
         geocoded.append(
             GeocodedStation(
                 **vars(station),

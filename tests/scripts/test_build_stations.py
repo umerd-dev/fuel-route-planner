@@ -20,7 +20,11 @@ def offline_geocoder(monkeypatch):
     """Knows Gila Bend only, so Tomah needs review."""
     index = PlaceIndex()
     index.add("GILABEND", "AZ", Point(32.947, -112.717))
-    monkeypatch.setattr(build_stations, "build_geocoder", lambda: Geocoder([(GAZETTEER, index)]))
+    monkeypatch.setattr(
+        build_stations,
+        "build_geocoder",
+        lambda overrides: Geocoder([(GAZETTEER, index)], overrides),
+    )
 
 
 def test_main_writes_dataset_and_report(tmp_path, capsys, offline_geocoder):
@@ -29,7 +33,10 @@ def test_main_writes_dataset_and_report(tmp_path, capsys, offline_geocoder):
     out = tmp_path / "out"
     output, report, review = out / "stations.csv", out / "report.md", out / "review.csv"
 
+    no_overrides = tmp_path / "overrides.csv"
+    no_overrides.write_text("city,state,lat,lng,source,reason\n")
     args = ["--input", str(prices), "--output", str(output), "--report", str(report)]
+    args += ["--overrides", str(no_overrides)]
     assert main([*args, "--review", str(review)]) == 0
 
     (row,) = csv.DictReader(output.open(encoding="utf-8"))

@@ -10,9 +10,14 @@ Reference files (US Census Gazetteer, GeoNames) are downloaded once into
 ``scripts/.cache/``; Nominatim answers are cached in
 ``scripts/.geocode_cache.json``, so a rerun makes no network calls for
 cities it has already seen.
+
+Cities no source can place without guessing are written to
+``stations/data/geocode_review.csv`` with their stations and every
+candidate place. ``--strict`` exits with status 1 while any are left.
 """
 
 import argparse
+import csv
 import io
 import zipfile
 from collections import Counter
@@ -41,6 +46,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_INPUT = ROOT / "task" / "fuel-prices-for-be-assessment.csv"
 DEFAULT_OUTPUT = ROOT / "stations" / "data" / "stations_geocoded.csv"
 DEFAULT_REPORT = ROOT / "stations" / "data" / "data_quality_report.md"
+DEFAULT_REVIEW = ROOT / "stations" / "data" / "geocode_review.csv"
 DOWNLOAD_DIR = ROOT / "scripts" / ".cache"
 NOMINATIM_CACHE = ROOT / "scripts" / ".geocode_cache.json"
 
@@ -92,14 +98,32 @@ def build_geocoder() -> Geocoder:
         geonames = read_geonames(handle)
     return Geocoder(
         [
-            (GAZETTEER, places.names.lookup),
-            (GAZETTEER, places.cdps.lookup),
-            (GAZETTEER, towns.names.lookup),
-            (GEONAMES, geonames.lookup),
-            (GAZETTEER, places.aliases.lookup),
+            (GAZETTEER, places.names),
+            (GAZETTEER, places.cdps),
+            (GAZETTEER, towns.names),
+            (GEONAMES, geonames),
+            (GAZETTEER, places.aliases),
             (NOMINATIM, NominatimLookup(NOMINATIM_CACHE)),
         ]
     )
+
+
+def write_review(path: Path, geocoding: GeocodeReport, geocoder: Geocoder) -> None:
+    """One row per candidate place of each city waiting for review.
+
+    The stations' highway addresses usually show which candidate is meant
+    ("I-55, EXIT 240" is the Wilmington on I-55). A city with no candidate
+    at all gets one row with the candidate columns empty.
+    """
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(["city", "state", "stations", "source", "candidate", "lat", "lng"])
+        for (city, state), stations in sorted(geocoding.unmatched.items()):
+            listed = "; ".join(f"{s.opis_id} {s.name} ({s.address})" for s in stations)
+            options = geocoder.candidates(city, state) or [("", None)]
+            for source, candidate in options:
+                place = [candidate.label, *candidate.point] if candidate else ["", "", ""]
+                writer.writerow([city, state, listed, source, *place])
 
 
 def _breakdown(title: str, label: str, counts: Counter[str], cell: str = "{}") -> list[str]:
@@ -139,20 +163,29 @@ def render_report(cleaning: CleaningReport, geocoding: GeocodeReport, source: Pa
         "",
         "The file has no coordinates and its addresses are mostly highway exits, so",
         "each station is placed at its city. A city name is only used when it points",
-        "to one place in its state; ambiguous names are left unmatched, not guessed.",
+        "to one place in its state; ambiguous or unknown names are never guessed but",
+        "listed in `geocode_review.csv` with every candidate place.",
         "",
         "| Source | Stations |",
         "|---|---:|",
         *(f"| {label} | {geocoding.by_source[key]:,} |" for key, label in SOURCE_LABELS.items()),
-        f"| Unmatched (left out) | {geocoding.unmatched.total():,} |",
+        f"| Waiting for review (left out) | {sum(map(len, geocoding.unmatched.values())):,} |",
         f"| **Geocoded** | **{geocoding.by_source.total():,}"
         f" ({geocoded_share(cleaning, geocoding)})** |",
     ]
     if geocoding.unmatched:
-        lines += ["", "### Unmatched cities", "", "| City | State | Stations |", "|---|---|---:|"]
         lines += [
-            f"| {city} | {state} | {n:,} |"
-            for (city, state), n in sorted(geocoding.unmatched.items())
+            "",
+            "### Waiting for review",
+            "",
+            "Candidates are in `geocode_review.csv`.",
+            "",
+            "| City | State | Stations |",
+            "|---|---|---:|",
+        ]
+        lines += [
+            f"| {city} | {state} | {len(stations):,} |"
+            for (city, state), stations in sorted(geocoding.unmatched.items())
         ]
     return "\n".join(lines) + "\n"
 
@@ -162,21 +195,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
+    parser.add_argument("--review", type=Path, default=DEFAULT_REVIEW)
+    parser.add_argument(
+        "--strict", action="store_true", help="exit with status 1 if any city needs review"
+    )
     args = parser.parse_args(argv)
 
     stations, cleaning = clean(read_rows(args.input))
-    geocoded, geocoding = geocode_stations(stations, build_geocoder())
+    geocoder = build_geocoder()
+    geocoded, geocoding = geocode_stations(stations, geocoder)
 
-    for path in (args.output, args.report):
+    for path in (args.output, args.report, args.review):
         path.parent.mkdir(parents=True, exist_ok=True)
     write_stations(args.output, geocoded)
+    write_review(args.review, geocoding, geocoder)
     report = render_report(cleaning, geocoding, args.input)
     args.report.write_text(report, encoding="utf-8", newline="\n")
     print(
         f"{cleaning.rows_read:,} rows -> {cleaning.stations:,} unique US stations"
         f" -> {len(geocoded):,} geocoded ({geocoded_share(cleaning, geocoding)})"
     )
-    print(f"Wrote {args.output} and {args.report}")
+    print(f"Wrote {args.output}, {args.report} and {args.review}")
+    if geocoding.unmatched:
+        print(f"Cities waiting for review: {len(geocoding.unmatched)} (see {args.review})")
+        if args.strict:
+            return 1
     return 0
 
 

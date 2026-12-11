@@ -5,7 +5,8 @@ exits, so stations are placed at their city. Sources are tried in order
 (US Census Gazetteer, GeoNames, Nominatim). A name is only accepted when it
 points to one location in its state: Pennsylvania alone has many
 "Washington" townships, and a wrong guess would put a station hundreds of
-miles from its real exit.
+miles from its real exit. Cities no source can place are listed with their
+candidates for a person to review.
 
 No Django, used by ``scripts/build_stations.py``.
 """
@@ -16,11 +17,11 @@ import math
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
-from typing import IO, NamedTuple
+from typing import IO, NamedTuple, Protocol
 
 import httpx
 
@@ -62,7 +63,17 @@ class Match(NamedTuple):
     source: str
 
 
-Lookup = Callable[[str, str], Point | None]
+class Candidate(NamedTuple):
+    """A place a name could mean, labelled for a reviewer."""
+
+    point: Point
+    label: str
+
+
+class PlaceSource(Protocol):
+    def lookup(self, city: str, state: str) -> Point | None: ...
+
+    def candidates(self, city: str, state: str) -> list[Candidate]: ...
 
 
 def normalize_place(name: str) -> str:
@@ -127,14 +138,17 @@ class PlaceIndex:
     """(name key, state) -> location, answering only for unambiguous names."""
 
     def __init__(self) -> None:
-        self._points: dict[tuple[str, str], list[Point]] = {}
+        self._candidates: dict[tuple[str, str], list[Candidate]] = {}
 
-    def add(self, key: str, state: str, point: Point) -> None:
-        self._points.setdefault((key, state), []).append(point)
+    def add(self, key: str, state: str, point: Point, label: str = "") -> None:
+        self._candidates.setdefault((key, state), []).append(Candidate(point, label))
+
+    def candidates(self, city: str, state: str) -> list[Candidate]:
+        return self._candidates.get((normalize_place(city), state), [])
 
     def lookup(self, city: str, state: str) -> Point | None:
         """The place's location, None if unknown; AmbiguousPlace if unclear."""
-        points = self._points.get((normalize_place(city), state))
+        points = [candidate.point for candidate in self.candidates(city, state)]
         if not points:
             return None
         point = unambiguous(points)
@@ -162,9 +176,9 @@ def read_census_gazetteer(handle: IO[str]) -> CensusIndex:
         point = Point(float(row[lat]), float(row[lng]))
         key, alias_keys = census_name_keys(row[name])
         exact = index.cdps if row[name].endswith(" CDP") else index.names
-        exact.add(key, row[usps], point)
+        exact.add(key, row[usps], point, row[name])
         for alias in alias_keys:
-            index.aliases.add(alias, row[usps], point)
+            index.aliases.add(alias, row[usps], point, row[name])
     return index
 
 
@@ -181,9 +195,11 @@ def read_geonames(handle: IO[str]) -> PlaceIndex:
     """
     index = PlaceIndex()
     for row in csv.reader(handle, delimiter="\t", quoting=csv.QUOTE_NONE):
-        # columns: 2 ascii name, 4 lat, 5 lng, 6 feature class, 7 code, 10 state
+        # columns: 0 id, 2 ascii name, 4 lat, 5 lng, 6 feature class, 7 code,
+        # 10 state, 11 county FIPS code
         if row[6] == "P" and row[7] in GEONAMES_PLACE_CODES:
-            index.add(normalize_place(row[2]), row[10], Point(float(row[4]), float(row[5])))
+            label = f"{row[2]} ({row[7]}, county {row[11]}, geonameid {row[0]})"
+            index.add(normalize_place(row[2]), row[10], Point(float(row[4]), float(row[5])), label)
     return index
 
 
@@ -213,7 +229,7 @@ class NominatimLookup:
         self.min_interval = min_interval
         self._last_request = -math.inf
 
-    def __call__(self, city: str, state: str) -> Point | None:
+    def lookup(self, city: str, state: str) -> Point | None:
         key = f"{city}, {state}"
         if key not in self.cache:
             self.cache[key] = self._search(city, state)
@@ -224,6 +240,9 @@ class NominatimLookup:
             partial.replace(self.cache_path)
         hit = self.cache[key]
         return Point(*hit) if hit else None
+
+    def candidates(self, city: str, state: str) -> list[Candidate]:
+        return []  # only agreed answers are kept, so nothing to offer a reviewer
 
     def _search(self, city: str, state: str) -> list[float] | None:
         params = {
@@ -266,32 +285,40 @@ class NominatimLookup:
 
 
 class Geocoder:
-    """Try each (source, lookup) in order; the first answer wins.
+    """Try each (source name, source) in order; the first answer wins.
 
     A source that finds the name ambiguous ends the search: a weaker source
     with a single match would only be guessing which place is meant.
     """
 
-    def __init__(self, sources: Iterable[tuple[str, Lookup]]) -> None:
+    def __init__(self, sources: Iterable[tuple[str, PlaceSource]]) -> None:
         self.sources = list(sources)
 
     def geocode(self, city: str, state: str) -> Match | None:
-        for source, lookup in self.sources:
+        for name, source in self.sources:
             try:
-                point = lookup(city, state)
+                point = source.lookup(city, state)
             except AmbiguousPlace:
                 return None
             if point is not None:
-                return Match(point, source)
+                return Match(point, name)
         return None
+
+    def candidates(self, city: str, state: str) -> list[tuple[str, Candidate]]:
+        """Every place each source has under this name, for a reviewer."""
+        found: dict[tuple[str, Candidate], None] = {}  # ordered and unique
+        for name, source in self.sources:
+            for candidate in source.candidates(city, state):
+                found[(name, candidate)] = None
+        return list(found)
 
 
 @dataclass
 class GeocodeReport:
-    """Stations per source, and the cities no source could place."""
+    """Stations per source, and the stations of cities no source could place."""
 
     by_source: Counter[str] = field(default_factory=Counter)
-    unmatched: Counter[tuple[str, str]] = field(default_factory=Counter)
+    unmatched: dict[tuple[str, str], list[StationRecord]] = field(default_factory=dict)
 
 
 def geocode_stations(
@@ -313,7 +340,7 @@ def geocode_stations(
             matches[key] = (place, geocoder.geocode(*place))
         place, match = matches[key]
         if match is None:
-            report.unmatched[place] += 1
+            report.unmatched.setdefault(place, []).append(station)
             continue
         report.by_source[match.source] += 1
         geocoded.append(

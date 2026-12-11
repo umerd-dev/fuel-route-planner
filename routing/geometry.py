@@ -14,12 +14,14 @@ margin a 500-mile range leaves. So miles are measured here, in true
   near the route.
 - ``simplify`` drops points that do not change the shape, so those pieces
   stay small.
+- ``mile_markers`` gives each station the mileage of its nearest point on
+  the resampled route: within about a quarter mile at the default spacing.
 
 Pure numpy and GEOS; no database.
 """
 
 import struct
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 
@@ -32,6 +34,10 @@ RESAMPLE_MILES = 0.5
 # About 100 m: well inside the corridor, and it shrinks a long route's line
 # from tens of thousands of points to a few thousand.
 SIMPLIFY_DEGREES = 0.001
+# Stations compared with the route at once in mile_markers. Each chunk makes
+# a few temporary arrays of chunk x route points; at 64 x 12,000 floats the
+# peak is about 25 MB.
+STATION_CHUNK = 64
 
 
 def great_circle_miles(lat1, lng1, lat2, lng2) -> np.ndarray:
@@ -153,3 +159,31 @@ def simplify(line: RouteLine, tolerance_degrees: float = SIMPLIFY_DEGREES) -> Ro
     shape = linestring(line.lat, line.lng, line.miles)
     kept = np.asarray(shape.simplify(tolerance_degrees, preserve_topology=False).coords)
     return RouteLine(kept[:, 1], kept[:, 0], kept[:, 2])
+
+
+def mile_markers(line: RouteLine, stations: Iterable[Point]) -> np.ndarray:
+    """Each station's mile marker: the mileage of the nearest point of
+    ``line``. Resample the route first: the error is then about half the
+    spacing.
+
+    Where the route passes the same place twice (a hairpin, or out and back
+    along one road), a station there is beside the route at both passes,
+    and the marker is the mile of whichever pass is nearer. Either is a
+    real place to stop for fuel, so the plan stays valid.
+
+    The nearest point is found on a local flat projection (longitude scaled
+    by the cosine of the latitude), which ranks distances correctly at the
+    few-mile scale that matters. (How far each station is from the road
+    comes from the corridor query, exactly.)
+    """
+    coordinates = np.asarray(list(stations), dtype=float).reshape(-1, 2)
+    if not len(coordinates):
+        return np.empty(0)
+    nearest = np.empty(len(coordinates), dtype=int)
+    for start in range(0, len(coordinates), STATION_CHUNK):
+        chunk = coordinates[start : start + STATION_CHUNK]
+        lat, lng = chunk[:, :1], chunk[:, 1:]
+        scale = np.cos(np.radians(lat))
+        squared = (line.lat - lat) ** 2 + ((line.lng - lng) * scale) ** 2
+        nearest[start : start + len(chunk)] = squared.argmin(axis=1)
+    return line.miles[nearest]

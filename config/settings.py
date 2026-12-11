@@ -134,8 +134,8 @@ ORS_API_KEY = env("ORS_API_KEY", default="")
 # api.openrouteservice.org was retired on 2026-11-24 (410 Gone) in favour of
 # HeiGIT's unified API host.
 ORS_BASE_URL = env("ORS_BASE_URL", default="https://api.heigit.org/openrouteservice")
-# Note: ORS geocoding (Pelias) is not under this prefix on the new host; it is
-# served at https://api.heigit.org/pelias/v1 (for example /search).
+# ORS geocoding (Pelias) is not under that prefix on the new host.
+ORS_GEOCODE_URL = env("ORS_GEOCODE_URL", default="https://api.heigit.org/pelias/v1")
 OSRM_BASE_URL = env("OSRM_BASE_URL", default="https://router.project-osrm.org")
 
 FUEL_PLANNER = {

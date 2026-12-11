@@ -1,12 +1,14 @@
-"""OpenRouteService: truck routing (driving-hgv)."""
+"""OpenRouteService: truck routing (driving-hgv) and geocoding."""
 
 import logging
+import math
 from typing import Any
 
 import httpx
 
 from routing.clients.base import (
     METERS_PER_MILE,
+    GeocodeResult,
     NoRouteFound,
     ProviderError,
     Route,
@@ -22,6 +24,10 @@ PROFILE = "driving-hgv"
 # 2009: no route between the points; 2010: no road near a point.
 NO_ROUTE_CODES = frozenset({2009, 2010})
 AUTH_FAILURES = frozenset({401, 403})
+# Geocoding layers too coarse to start or end a trip at.
+VAGUE_LAYERS = frozenset(
+    {"region", "macroregion", "country", "dependency", "continent", "ocean", "marinearea"}
+)
 
 
 def lng_lat(point: Point) -> list[float]:
@@ -73,4 +79,43 @@ class OrsRoutingClient:
                 duration_seconds=float(summary["duration"]),
                 provider=PROVIDER,
                 profile=PROFILE,
+            )
+
+
+class OrsGeocodingClient:
+    """``GET /search`` (Pelias), limited to the United States."""
+
+    def __init__(self, api_key: str, base_url: str, http: httpx.Client) -> None:
+        self.api_key = api_key
+        self.url = f"{base_url.rstrip('/')}/search"
+        self.http = http
+
+    def geocode(self, text: str, *, us_only: bool = True) -> GeocodeResult | None:
+        params = {"text": text, "size": 1}
+        if us_only:
+            params["boundary.country"] = "US"
+        response, body = send(
+            self.http,
+            PROVIDER,
+            "GET",
+            self.url,
+            headers={"Authorization": self.api_key},
+            params=params,
+        )
+        if response.status_code != 200:
+            raise rejected(response)
+        with parsing(PROVIDER, response):
+            features = body["features"]
+            if not features:
+                return None
+            lng, lat = (float(v) for v in features[0]["geometry"]["coordinates"][:2])
+            properties = features[0]["properties"]
+            if not (math.isfinite(lat) and math.isfinite(lng)):
+                raise ValueError("non-finite coordinates")
+            return GeocodeResult(
+                point=Point(lat, lng),
+                label=str(properties.get("label", text)),
+                state=str(properties.get("region_a") or ""),
+                country=str(properties.get("country_a") or ""),
+                precise=properties.get("layer") not in VAGUE_LAYERS,
             )

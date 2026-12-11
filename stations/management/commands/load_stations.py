@@ -5,8 +5,10 @@
 Runs on every container start, so it is idempotent and cheap: the file's
 SHA-256 is stored in DatasetVersion, and an unchanged file is skipped
 before it is even parsed. Otherwise all rows are upserted by OPIS ID
-(``INSERT ... ON CONFLICT (opis_id) DO UPDATE``) in one transaction: a
-failed load leaves the previous data in place.
+(``INSERT ... ON CONFLICT (opis_id) DO UPDATE``) and stations missing from
+the file are marked inactive (kept, so their history stays, but never
+offered as a fuel stop). Everything happens in one transaction: a failed
+load leaves the previous data in place.
 """
 
 import hashlib
@@ -17,6 +19,7 @@ from pathlib import Path
 from django.contrib.gis.geos import Point
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, connection, transaction
+from django.utils import timezone
 
 from stations.dataset import DATASET_PATH, GeocodedStation, parse_stations
 from stations.models import DatasetVersion, Station
@@ -93,6 +96,11 @@ class Command(BaseCommand):
                     update_fields=UPDATE_FIELDS,
                 )
                 created = Station.objects.count() - before
+                deactivated = (
+                    Station.objects.filter(is_active=True)
+                    .exclude(opis_id__in=[station.opis_id for station in stations])
+                    .update(is_active=False, updated_at=timezone.now())  # update() skips auto_now
+                )
                 DatasetVersion.objects.update_or_create(
                     name=DATASET, defaults={"sha256": sha256, "rows": len(stations)}
                 )
@@ -100,7 +108,7 @@ class Command(BaseCommand):
             raise CommandError(f"loading {path} failed: {error}") from error
         self.stdout.write(
             self.style.SUCCESS(
-                f"Loaded {len(stations):,} stations "
-                f"({created:,} new, {len(stations) - created:,} updated)"
+                f"Loaded {len(stations):,} stations ({created:,} new, "
+                f"{len(stations) - created:,} updated, {deactivated:,} deactivated)"
             )
         )

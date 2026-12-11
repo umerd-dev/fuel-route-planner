@@ -22,6 +22,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 RANGE_MILES = 500
 MPG = 10
+ORIGIN_SNAP_MILES = 25
 CENT = Decimal("0.01")
 
 
@@ -83,7 +84,7 @@ class FuelPlan:
 class _Node:
     mile: Decimal
     price: Decimal
-    candidate: Candidate | None = None  # None: the destination
+    candidate: Candidate | None = None  # None: the virtual origin or the destination
 
 
 def _station_nodes(candidates: list[Candidate], distance: Decimal) -> list[_Node]:
@@ -106,39 +107,59 @@ def plan_fuel(
     *,
     range_miles: Decimal | int = RANGE_MILES,
     mpg: Decimal | int = MPG,
+    start_fuel_gallons: Decimal | int = 0,
+    origin_snap_miles: Decimal | int = ORIGIN_SNAP_MILES,
 ) -> FuelPlan:
     """The cheapest purchases that get the truck to ``distance_miles``.
 
-    The tank starts empty at the first station, which must be at mile 0.
+    With an empty tank (the default), the trip starts at the cheapest
+    station within ``origin_snap_miles`` of the origin, where it really is:
+    a driver fills up near where they set off. With ``start_fuel_gallons``,
+    the truck starts at mile 0 with that fuel.
     """
-    distance = _decimal(distance_miles)
+    distance, snap = _decimal(distance_miles), _decimal(origin_snap_miles)
     range_miles, mpg = _decimal(range_miles), _decimal(mpg)
-    if not all(v.is_finite() for v in (distance, range_miles, mpg)):
+    start_fuel = _decimal(start_fuel_gallons)
+    if not all(v.is_finite() for v in (distance, snap, range_miles, mpg, start_fuel)):
         raise ValueError("arguments must be finite numbers")
-    if distance < 0 or range_miles <= 0 or mpg <= 0:
-        raise ValueError("distance must be >= 0, range and mpg > 0")
+    if distance < 0 or snap < 0 or range_miles <= 0 or mpg <= 0:
+        raise ValueError("distance and snap must be >= 0, range and mpg > 0")
+    # Fuel is tracked in miles of range, so tank levels stay exact for any
+    # mpg; gallons are worked out only for what is reported.
+    start_range = start_fuel * mpg
+    if not 0 <= start_range <= range_miles:
+        raise ValueError(f"start fuel must be between 0 and {range_miles / mpg} gallons")
 
-    # The destination's fuel is free, so it is always "cheaper" and the
-    # truck arrives empty.
+    stations = _station_nodes(candidates, distance)
+    # The origin sells nothing (infinitely dear); the destination's fuel is
+    # free, so it is always "cheaper" and the truck arrives empty.
+    origin = _Node(Decimal(0), Decimal("Infinity"))
     destination = _Node(distance, Decimal(0))
-    if distance == 0:
-        return FuelPlan(())
-    nodes = _station_nodes(candidates, distance)
-    if not nodes or nodes[0].mile != 0:
-        raise ValueError("no station at the origin")
+    if start_fuel == 0:
+        if distance == 0:
+            return FuelPlan(())
+        near = [node for node in stations if node.mile <= snap]
+        if not near:
+            raise ValueError("no station near the origin")
+        # Ties go to the station further along: same price, less to buy.
+        start = min(near, key=lambda node: (node.price, -node.mile))
+        nodes = [node for node in stations if node.mile >= start.mile]
+    else:
+        nodes = [origin, *stations]
     nodes.append(destination)
     miles = [node.mile for node in nodes]
 
     purchases: list[Purchase] = []
-    # Fuel is tracked in miles of range, so tank levels stay exact for any
-    # mpg; gallons are worked out only for what is reported.
-    i, fuel = 0, Decimal(0)  # fuel: miles the tank can still cover
+    i, fuel = 0, start_range  # fuel: miles the tank can still cover
     while nodes[i] is not destination:
         here = nodes[i]
-        reach = here.mile + range_miles
+        # At the origin the reach is what is in the tank; elsewhere, a full tank.
+        reach = here.mile + (fuel if here is origin else range_miles)
         window = range(i + 1, bisect_right(miles, reach))  # nodes are sorted by mile
         if not window:
             raise ValueError(f"no fuel within range of mile {here.mile}")
+        # Everything is cheaper than the origin, and its window lies within
+        # the tank, so it never buys.
         cheaper = next((j for j in window if nodes[j].price < here.price), None)
         if cheaper is not None:
             target = cheaper

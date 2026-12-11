@@ -12,6 +12,10 @@ extend-exclude = ["**/migrations/*", "*.md"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "DJ", "SIM", "RUF"]
 
+[tool.ruff.lint.per-file-ignores]
+# Django model Meta options (ordering, constraints) are lists by convention.
+"**/models.py" = ["RUF012"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["config", "stations", "routing", "scripts"]
 

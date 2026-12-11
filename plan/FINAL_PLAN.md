@@ -65,7 +65,7 @@ Station coordinates are worked out **in advance** and stored as a geography poin
  ┌──────────────────────────── docker compose ─────────────────────────────────────┐
  │  web  (python:3.14-slim + GDAL, Django 6/GeoDjango/DRF)            :8000         │
  │   RoutePlanView ─► services.plan_trip                                            │
- │      ├─ geocoding.resolve ──(cache)──► ORS geocode*  ───────────────────────────────► openrouteservice.org
+ │      ├─ geocoding.resolve ──(cache)──► ORS geocode*  ───────────────────────────────► api.heigit.org (ORS)
  │      ├─ routing client ─────(cache)──► ORS directions (1 call, 0 if cached) ────────►
  │      ├─ geometry.segment(route, 50 mi)                                           │
  │      ├─ StationRepository.find_near_route ──1 SQL──┐                             │

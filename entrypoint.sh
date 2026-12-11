@@ -8,6 +8,7 @@ case "$*" in
   gunicorn*|*"manage.py runserver"*)
     python manage.py migrate --noinput
     python manage.py createcachetable
+    python manage.py load_stations  # skipped when the dataset is unchanged
     ;;
 esac
 

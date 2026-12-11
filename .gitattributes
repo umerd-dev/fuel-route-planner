@@ -5,3 +5,6 @@
 # Recorded routing responses: large, machine-written JSON. Keep them out of
 # diffs and out of GitHub's language statistics.
 tests/fixtures/routes/**/*.json -diff linguist-generated=true
+
+# Reference data built by scripts/build_reference_data.py from Census files.
+routing/data/* -diff linguist-generated=true

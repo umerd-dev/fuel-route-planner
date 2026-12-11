@@ -35,3 +35,5 @@ USER app
 FROM base AS runtime
 COPY --chown=app:app . .
 USER app
+# Static files are served by WhiteNoise; DEBUG only lets settings load here.
+RUN DJANGO_DEBUG=true python manage.py collectstatic --noinput

@@ -27,3 +27,41 @@ Source: `fuel-prices-for-be-assessment.csv`
 | QC | 6 |
 | NS | 6 |
 | NB | 4 |
+
+## Geocoding
+
+The file has no coordinates and its addresses are mostly highway exits, so
+each station is placed at its city. A city name is only used when it points
+to one place in its state; ambiguous names are left unmatched, not guessed.
+
+| Source | Stations |
+|---|---:|
+| US Census Gazetteer | 6,417 |
+| GeoNames | 178 |
+| Nominatim (OpenStreetMap) | 8 |
+| Unmatched (left out) | 23 |
+| **Geocoded** | **6,603 (99.65%)** |
+
+### Unmatched cities
+
+| City | State | Stations |
+|---|---|---:|
+| Antioch | TN | 2 |
+| Casco | MI | 1 |
+| Cedar Grove | TN | 1 |
+| Chesterfield | VA | 1 |
+| Clear Brook | VA | 2 |
+| Denmark | TN | 1 |
+| Fairfield | NJ | 1 |
+| Hot Springs National Park | AR | 1 |
+| Irvington | AL | 1 |
+| Ivydale | WV | 1 |
+| Knoxville | AL | 1 |
+| Lewis | NY | 1 |
+| Liberty | PA | 1 |
+| Mount Nebo | WV | 2 |
+| Newburg | PA | 1 |
+| Pueblo Of Acoma | NM | 1 |
+| Rosedale | VA | 1 |
+| Taylor | MO | 2 |
+| Wilmington | IL | 1 |

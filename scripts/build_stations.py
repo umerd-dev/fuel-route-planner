@@ -1,19 +1,105 @@
-"""Clean the raw fuel price file and write a data quality report.
+"""Build the committed station dataset from the raw fuel price file.
 
-Run inside the dev container (the raw file is not part of the runtime image):
+Cleans the file, geocodes each station by city and state, and writes
+``stations/data/stations_geocoded.csv`` plus a data quality report. Run it
+inside the dev container (the raw file is not part of the runtime image):
 
     docker compose run --rm web python -m scripts.build_stations
+
+Reference files (US Census Gazetteer, GeoNames) are downloaded once into
+``scripts/.cache/``; Nominatim answers are cached in
+``scripts/.geocode_cache.json``, so a rerun makes no network calls for
+cities it has already seen.
 """
 
 import argparse
+import io
+import zipfile
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import IO
+
+import httpx
 
 from stations.cleaning import CleaningReport, clean, read_rows
+from stations.dataset import write_stations
+from stations.geocoding import (
+    GAZETTEER,
+    GEONAMES,
+    NOMINATIM,
+    Geocoder,
+    GeocodeReport,
+    NominatimLookup,
+    geocode_stations,
+    read_census_gazetteer,
+    read_geonames,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_INPUT = ROOT / "task" / "fuel-prices-for-be-assessment.csv"
+DEFAULT_OUTPUT = ROOT / "stations" / "data" / "stations_geocoded.csv"
 DEFAULT_REPORT = ROOT / "stations" / "data" / "data_quality_report.md"
+DOWNLOAD_DIR = ROOT / "scripts" / ".cache"
+NOMINATIM_CACHE = ROOT / "scripts" / ".geocode_cache.json"
+
+CENSUS_URL = "https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2025_Gazetteer/"
+CENSUS_PLACES = "2025_Gaz_place_national"
+CENSUS_COUNTY_SUBDIVISIONS = "2025_Gaz_cousubs_national"
+GEONAMES_URL = "https://download.geonames.org/export/dump/US.zip"
+
+SOURCE_LABELS = {
+    GAZETTEER: "US Census Gazetteer",
+    GEONAMES: "GeoNames",
+    NOMINATIM: "Nominatim (OpenStreetMap)",
+}
+
+
+def download(url: str) -> Path:
+    """Fetch ``url`` into the download cache once and return its path."""
+    path = DOWNLOAD_DIR / url.rsplit("/", 1)[1]
+    if not path.exists():
+        DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        partial = path.with_suffix(".part")
+        headers = {"User-Agent": NominatimLookup.USER_AGENT}
+        with httpx.stream("GET", url, headers=headers, follow_redirects=True, timeout=60) as r:
+            r.raise_for_status()
+            with partial.open("wb") as handle:
+                for chunk in r.iter_bytes():
+                    handle.write(chunk)
+        partial.replace(path)
+    return path
+
+
+@contextmanager
+def open_zipped(url: str, member: str) -> Iterator[IO[str]]:
+    with zipfile.ZipFile(download(url)) as archive, archive.open(member) as raw:
+        yield io.TextIOWrapper(raw, encoding="utf-8", newline="")
+
+
+def build_geocoder() -> Geocoder:
+    """Exact names first: Census places (incorporated before CDPs), Census
+    county subdivisions (New England and Mid-Atlantic towns), GeoNames.
+    Then Census aliases ("Augusta" for Augusta-Richmond County), and
+    Nominatim last."""
+    with open_zipped(f"{CENSUS_URL}{CENSUS_PLACES}.zip", f"{CENSUS_PLACES}.txt") as handle:
+        places = read_census_gazetteer(handle)
+    url = f"{CENSUS_URL}{CENSUS_COUNTY_SUBDIVISIONS}.zip"
+    with open_zipped(url, f"{CENSUS_COUNTY_SUBDIVISIONS}.txt") as handle:
+        towns = read_census_gazetteer(handle)
+    with open_zipped(GEONAMES_URL, "US.txt") as handle:
+        geonames = read_geonames(handle)
+    return Geocoder(
+        [
+            (GAZETTEER, places.names.lookup),
+            (GAZETTEER, places.cdps.lookup),
+            (GAZETTEER, towns.names.lookup),
+            (GEONAMES, geonames.lookup),
+            (GAZETTEER, places.aliases.lookup),
+            (NOMINATIM, NominatimLookup(NOMINATIM_CACHE)),
+        ]
+    )
 
 
 def _breakdown(title: str, label: str, counts: Counter[str], cell: str = "{}") -> list[str]:
@@ -24,7 +110,12 @@ def _breakdown(title: str, label: str, counts: Counter[str], cell: str = "{}") -
     return ["", f"### {title}", "", f"| {label} | Rows |", "|---|---:|", *rows]
 
 
-def render_report(report: CleaningReport, source: Path) -> str:
+def geocoded_share(cleaning: CleaningReport, geocoding: GeocodeReport) -> str:
+    share = geocoding.by_source.total() / cleaning.stations if cleaning.stations else 0
+    return f"{share:.2%}"
+
+
+def render_report(cleaning: CleaningReport, geocoding: GeocodeReport, source: Path) -> str:
     lines = [
         "# Station data quality report",
         "",
@@ -36,29 +127,56 @@ def render_report(report: CleaningReport, source: Path) -> str:
         "",
         "| Step | Rows |",
         "|---|---:|",
-        f"| Rows read | {report.rows_read:,} |",
-        f"| Rejected (invalid data) | {report.rejected.total():,} |",
-        f"| Dropped (outside the contiguous USA) | {report.non_us_by_state.total():,} |",
-        f"| Merged duplicates (same OPIS ID) | {report.duplicate_rows_merged:,} |",
-        f"| **Unique US stations** | **{report.stations:,}** |",
-        *_breakdown("Rejected rows by reason", "Reason", report.rejected, cell="`{}`"),
-        *_breakdown("Dropped rows by province/state", "Code", report.non_us_by_state),
+        f"| Rows read | {cleaning.rows_read:,} |",
+        f"| Rejected (invalid data) | {cleaning.rejected.total():,} |",
+        f"| Dropped (outside the contiguous USA) | {cleaning.non_us_by_state.total():,} |",
+        f"| Merged duplicates (same OPIS ID) | {cleaning.duplicate_rows_merged:,} |",
+        f"| **Unique US stations** | **{cleaning.stations:,}** |",
+        *_breakdown("Rejected rows by reason", "Reason", cleaning.rejected, cell="`{}`"),
+        *_breakdown("Dropped rows by province/state", "Code", cleaning.non_us_by_state),
+        "",
+        "## Geocoding",
+        "",
+        "The file has no coordinates and its addresses are mostly highway exits, so",
+        "each station is placed at its city. A city name is only used when it points",
+        "to one place in its state; ambiguous names are left unmatched, not guessed.",
+        "",
+        "| Source | Stations |",
+        "|---|---:|",
+        *(f"| {label} | {geocoding.by_source[key]:,} |" for key, label in SOURCE_LABELS.items()),
+        f"| Unmatched (left out) | {geocoding.unmatched.total():,} |",
+        f"| **Geocoded** | **{geocoding.by_source.total():,}"
+        f" ({geocoded_share(cleaning, geocoding)})** |",
     ]
+    if geocoding.unmatched:
+        lines += ["", "### Unmatched cities", "", "| City | State | Stations |", "|---|---|---:|"]
+        lines += [
+            f"| {city} | {state} | {n:,} |"
+            for (city, state), n in sorted(geocoding.unmatched.items())
+        ]
     return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Clean the raw fuel price file.")
+    parser = argparse.ArgumentParser(description="Build the geocoded station dataset.")
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
     args = parser.parse_args(argv)
 
-    _stations, report = clean(read_rows(args.input))
+    stations, cleaning = clean(read_rows(args.input))
+    geocoded, geocoding = geocode_stations(stations, build_geocoder())
 
-    args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(render_report(report, args.input), encoding="utf-8", newline="\n")
-    print(f"{report.rows_read:,} rows -> {report.stations:,} unique US stations")
-    print(f"Report written to {args.report}")
+    for path in (args.output, args.report):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    write_stations(args.output, geocoded)
+    report = render_report(cleaning, geocoding, args.input)
+    args.report.write_text(report, encoding="utf-8", newline="\n")
+    print(
+        f"{cleaning.rows_read:,} rows -> {cleaning.stations:,} unique US stations"
+        f" -> {len(geocoded):,} geocoded ({geocoded_share(cleaning, geocoding)})"
+    )
+    print(f"Wrote {args.output} and {args.report}")
     return 0
 
 

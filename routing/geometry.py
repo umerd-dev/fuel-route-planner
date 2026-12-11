@@ -9,6 +9,9 @@ margin a 500-mile range leaves. So miles are measured here, in true
 
 - ``RouteLine`` holds the route with the cumulative mileage of each point;
   ``resample`` spaces its points evenly (every 0.5 mile by default).
+- ``segments`` cuts it into pieces (at most 50 miles in the app's
+  settings): one index-friendly ``ST_DWithin`` per piece finds the stations
+  near the route.
 
 Pure numpy and GEOS; no database.
 """
@@ -16,6 +19,7 @@ Pure numpy and GEOS; no database.
 import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 
 import numpy as np
 from django.contrib.gis.geos import GEOSGeometry, LineString
@@ -108,3 +112,27 @@ def resample(line: RouteLine, every_miles: float = RESAMPLE_MILES) -> RouteLine:
     # The mileage of the resampled points is the original route's, so it
     # stays exact even where interpolation cuts a corner.
     return RouteLine(lat, lng, marks)
+
+
+def segments(line: RouteLine, max_miles: float) -> list[LineString]:
+    """The route cut at every ``max_miles`` of route mileage.
+
+    A point is added at each cut (interpolated where the cut falls between
+    two points, as it does on a long straight stretch of a simplified
+    route), so every piece is ``max_miles`` long or less. The interpolation
+    is linear in lat/lng, so a piece cut from a long diagonal stretch can be
+    a fraction of a percent longer. A piece's last
+    point is the next piece's first: together they cover the route without
+    gaps.
+    """
+    if not max_miles > 0:
+        raise ValueError("max_miles must be positive")
+    cuts = np.arange(max_miles, line.length_miles, max_miles)
+    cuts = cuts[cuts < line.length_miles]  # as in resample: never the end itself
+    miles = np.union1d(line.miles, cuts)
+    lat = np.interp(miles, line.miles, line.lat)
+    lng = np.interp(miles, line.miles, line.lng)
+    edges = [0, *np.searchsorted(miles, cuts).tolist(), len(miles) - 1]
+    return [
+        linestring(lat[start : end + 1], lng[start : end + 1]) for start, end in pairwise(edges)
+    ]

@@ -23,7 +23,10 @@ known-first-party = ["config", "stations", "routing", "scripts"]
 DJANGO_SETTINGS_MODULE = "config.settings"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-addopts = "-ra --strict-markers"
+# No test may reach the internet: routing calls replay recorded fixtures
+# (respx). Only PostGIS is reachable: the "db" host in compose, localhost
+# when Postgres runs on the host.
+addopts = "-ra --strict-markers --disable-socket --allow-hosts=db,localhost,127.0.0.1,::1"
 markers = [
     "slow: performance tests (deselect with '-m \"not slow\"')",
 ]

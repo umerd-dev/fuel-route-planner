@@ -101,3 +101,19 @@ def test_main_requires_an_explicit_overrides_file_to_exist(tmp_path, offline_geo
 
     with pytest.raises(FileNotFoundError):
         main(["--input", str(prices), "--overrides", str(tmp_path / "typo.csv")])
+
+
+def test_main_requires_the_price_file(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main([])
+
+    assert exit_info.value.code == 2
+    assert "--input" in capsys.readouterr().err
+
+
+def test_main_rejects_a_missing_price_file(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--input", str(tmp_path / "typo.csv")])
+
+    assert exit_info.value.code == 2
+    assert "typo.csv is not a file" in capsys.readouterr().err

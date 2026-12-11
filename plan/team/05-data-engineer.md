@@ -49,7 +49,7 @@ Counts at each step (rows read, rejected by reason, Canadian rows dropped, dupli
 
 ## 5. Updating prices later
 
-Rerun `build_stations.py` (the geocode cache means only new cities are looked up), then `load_stations`. The database is the single source of truth, so **every app instance sees new prices immediately**, with no index to reload. That's one of the benefits of PostGIS.
+Rerun `python -m scripts.build_stations --input <new price file>` (the geocode cache means only new cities are looked up), then `load_stations`. The database is the single source of truth, so **every app instance sees new prices immediately**, with no index to reload. That's one of the benefits of PostGIS.
 
 ## 6. My tasks
 

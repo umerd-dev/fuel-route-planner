@@ -5,7 +5,10 @@ pipeline and unit-tested on small CSV snippets.
 """
 
 import csv
+import re
 from collections.abc import Iterator
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 COLUMNS = (
@@ -17,6 +20,33 @@ COLUMNS = (
     "Rack ID",
     "Retail Price",
 )
+
+# Plausible retail diesel price range (USD/gal); anything outside is a data error.
+MIN_PRICE = Decimal("1")
+MAX_PRICE = Decimal("10")
+
+_WHITESPACE = re.compile(r"\s+")
+_STATE_CODE = re.compile(r"[A-Z]{2}")
+
+
+@dataclass(frozen=True)
+class StationRecord:
+    opis_id: int
+    name: str
+    address: str
+    city: str
+    state: str
+    rack_id: int | None
+    price: Decimal
+    duplicate_count: int = 1
+
+
+class RowError(ValueError):
+    """A source row that cannot be used; ``reason`` is a short report key."""
+
+    def __init__(self, reason: str, detail: str = ""):
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
 
 
 def read_rows(path: Path) -> Iterator[dict[str, str]]:
@@ -31,3 +61,47 @@ def read_rows(path: Path) -> Iterator[dict[str, str]]:
         if missing:
             raise ValueError(f"{path} is missing columns: {sorted(missing)}")
         yield from reader
+
+
+def _is_ascii_int(value: str) -> bool:
+    """``str.isdigit`` also accepts e.g. "²", which ``int()`` cannot parse."""
+    return value.isascii() and value.isdecimal()
+
+
+def _text(value: str | None) -> str:
+    """Strip and collapse whitespace (cities are padded to 40 chars in the source)."""
+    return _WHITESPACE.sub(" ", value or "").strip()
+
+
+def normalize_row(row: dict[str, str]) -> StationRecord:
+    """Turn one raw row into a validated record, or raise RowError."""
+    raw_id = _text(row.get("OPIS Truckstop ID"))
+    if not _is_ascii_int(raw_id) or int(raw_id) == 0:
+        raise RowError("invalid_opis_id", raw_id)
+
+    name, city = _text(row.get("Truckstop Name")), _text(row.get("City"))
+    state = _text(row.get("State")).upper()
+    if not name:
+        raise RowError("missing_name", raw_id)
+    if not city or not _STATE_CODE.fullmatch(state):
+        raise RowError("missing_location", raw_id)
+
+    try:
+        price = Decimal(_text(row.get("Retail Price")))
+    except InvalidOperation:
+        raise RowError("invalid_price", raw_id) from None
+    if not price.is_finite():  # "NaN" / "Infinity" parse but cannot be compared
+        raise RowError("invalid_price", raw_id)
+    if not MIN_PRICE <= price <= MAX_PRICE:
+        raise RowError("price_out_of_range", f"{raw_id}: {price}")
+
+    raw_rack = _text(row.get("Rack ID"))
+    return StationRecord(
+        opis_id=int(raw_id),
+        name=name,
+        address=_text(row.get("Address")),
+        city=city,
+        state=state,
+        rack_id=int(raw_rack) if _is_ascii_int(raw_rack) else None,
+        price=price,
+    )

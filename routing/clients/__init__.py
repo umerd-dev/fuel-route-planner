@@ -1,8 +1,13 @@
-"""Routing and geocoding providers.
+"""Routing and geocoding providers, chosen from the settings.
 
-Every client turns its provider's answers into the types in
-``routing.clients.base``.
+With ``ORS_API_KEY`` set, routes come from OpenRouteService's truck
+profile, falling back to the public OSRM server when ORS fails. Without a
+key, routes come from OSRM (car profile).
 """
+
+import logging
+
+from django.conf import settings
 
 from routing.clients.base import (
     GeocodeResult,
@@ -14,8 +19,13 @@ from routing.clients.base import (
     RoutingClient,
     RoutingError,
 )
+from routing.clients.http import shared_http_client
+from routing.clients.ors import OrsRoutingClient
+from routing.clients.osrm import OsrmRoutingClient
+from stations.geocoding import Point
 
 __all__ = [
+    "FallbackRoutingClient",
     "GeocodeResult",
     "GeocodingClient",
     "NoRouteFound",
@@ -24,4 +34,33 @@ __all__ = [
     "Route",
     "RoutingClient",
     "RoutingError",
+    "routing_client",
 ]
+
+logger = logging.getLogger(__name__)
+
+
+class FallbackRoutingClient:
+    """Ask ``primary``; if the provider fails, ask ``fallback``.
+
+    NoRouteFound is an answer, not a failure: it is passed on as is.
+    """
+
+    def __init__(self, primary: RoutingClient, fallback: RoutingClient) -> None:
+        self.primary = primary
+        self.fallback = fallback
+
+    def route(self, start: Point, end: Point) -> Route:
+        try:
+            return self.primary.route(start, end)
+        except ProviderError as exc:
+            logger.warning("primary routing provider failed (%s); using the fallback", exc)
+            return self.fallback.route(start, end)
+
+
+def routing_client() -> RoutingClient:
+    osrm = OsrmRoutingClient(settings.OSRM_BASE_URL, shared_http_client())
+    if not settings.ORS_API_KEY:
+        return osrm
+    ors = OrsRoutingClient(settings.ORS_API_KEY, settings.ORS_BASE_URL, shared_http_client())
+    return FallbackRoutingClient(ors, osrm)

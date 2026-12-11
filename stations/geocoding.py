@@ -158,6 +158,25 @@ def read_census_gazetteer(handle: IO[str]) -> CensusIndex:
     return index
 
 
+# GeoNames populated-place codes worth matching. Left out: PPLX (sections of
+# a place), PPLQ (abandoned), PPLH (historical), PPLW (destroyed).
+GEONAMES_PLACE_CODES = frozenset({"PPL", "PPLA", "PPLA2", "PPLA3", "PPLA4", "PPLC", "PPLL", "PPLS"})
+
+
+def read_geonames(handle: IO[str]) -> PlaceIndex:
+    """Index the populated places of a GeoNames country dump (``US.txt``).
+
+    GeoNames lists unincorporated communities the Census leaves out, such as
+    "Breezewood, PA", a truck stop town on I-70.
+    """
+    index = PlaceIndex()
+    for row in csv.reader(handle, delimiter="\t", quoting=csv.QUOTE_NONE):
+        # columns: 2 ascii name, 4 lat, 5 lng, 6 feature class, 7 code, 10 state
+        if row[6] == "P" and row[7] in GEONAMES_PLACE_CODES:
+            index.add(normalize_place(row[2]), row[10], Point(float(row[4]), float(row[5])))
+    return index
+
+
 class Geocoder:
     """Try each (source, lookup) in order; the first answer wins.
 

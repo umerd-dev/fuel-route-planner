@@ -7,15 +7,20 @@ points to one location in its state: Pennsylvania alone has many
 "Washington" townships, and a wrong guess would put a station hundreds of
 miles from its real exit.
 
-Pure Python (no Django), used by ``scripts/build_stations.py``.
+No Django, used by ``scripts/build_stations.py``.
 """
 
 import csv
+import json
 import math
 import re
+import time
 from collections.abc import Callable, Iterable
 from itertools import combinations
+from pathlib import Path
 from typing import IO, NamedTuple
+
+import httpx
 
 GAZETTEER = "gazetteer"
 GEONAMES = "geonames"
@@ -175,6 +180,84 @@ def read_geonames(handle: IO[str]) -> PlaceIndex:
         if row[6] == "P" and row[7] in GEONAMES_PLACE_CODES:
             index.add(normalize_place(row[2]), row[10], Point(float(row[4]), float(row[5])))
     return index
+
+
+class NominatimLookup:
+    """Last resort: OpenStreetMap Nominatim, for the few towns left.
+
+    Follows the Nominatim usage policy: at most one request per second, an
+    application User-Agent, and every answer (including "not found") cached
+    on disk, so a rerun only asks about cities it has not seen.
+    """
+
+    URL = "https://nominatim.openstreetmap.org/search"
+    USER_AGENT = "fuel-route-planner/1.0 (offline station geocoding)"
+    ATTEMPTS = 3
+
+    def __init__(
+        self,
+        cache_path: Path,
+        client: httpx.Client | None = None,
+        min_interval: float = 1.0,
+    ) -> None:
+        self.cache_path = cache_path
+        self.cache: dict[str, list[float] | None] = (
+            json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+        )
+        self.client = client or httpx.Client(timeout=15)
+        self.min_interval = min_interval
+        self._last_request = -math.inf
+
+    def __call__(self, city: str, state: str) -> Point | None:
+        key = f"{city}, {state}"
+        if key not in self.cache:
+            self.cache[key] = self._search(city, state)
+            # Write a temporary file, then rename it: an interrupted run
+            # never leaves a truncated cache behind.
+            partial = self.cache_path.with_suffix(".part")
+            partial.write_text(json.dumps(self.cache, indent=1, sort_keys=True), encoding="utf-8")
+            partial.replace(self.cache_path)
+        hit = self.cache[key]
+        return Point(*hit) if hit else None
+
+    def _search(self, city: str, state: str) -> list[float] | None:
+        params = {
+            "q": f"{city}, {state}, USA",
+            "countrycodes": "us",
+            "featureType": "settlement",
+            "addressdetails": 1,
+            "format": "jsonv2",
+            "limit": 20,  # enough to see whether the name is ambiguous
+        }
+        for attempt in range(1, self.ATTEMPTS + 1):
+            try:
+                response = self._get(params)
+                if response.status_code != 429 and response.status_code < 500:
+                    break
+            except httpx.TransportError:
+                if attempt == self.ATTEMPTS:
+                    raise
+            if attempt < self.ATTEMPTS:
+                time.sleep(self.min_interval * 2**attempt)  # back off before retrying
+        response.raise_for_status()
+        # Only trust results in the station's own state, and only when they
+        # agree: two "Mount Nebo, WV" 100 miles apart is no answer.
+        points = [
+            Point(round(float(result["lat"]), 6), round(float(result["lon"]), 6))
+            for result in response.json()
+            if result.get("address", {}).get("ISO3166-2-lvl4") == f"US-{state}"
+        ]
+        point = unambiguous(points)
+        return list(point) if point else None
+
+    def _get(self, params: dict[str, str | int]) -> httpx.Response:
+        wait = self._last_request + self.min_interval - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            return self.client.get(self.URL, params=params, headers={"User-Agent": self.USER_AGENT})
+        finally:
+            self._last_request = time.monotonic()
 
 
 class Geocoder:

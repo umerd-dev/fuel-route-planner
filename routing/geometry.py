@@ -1,0 +1,110 @@
+"""Measure a route in miles and place stations along it.
+
+A route from the provider is a dense line of (lat, lng) points. The fuel
+plan needs every candidate station's *mile marker*: how far along the route
+it is. PostGIS's ``ST_LineLocatePoint`` measures along the line in degrees,
+which skews by tens of miles over a coast-to-coast route, more than the
+margin a 500-mile range leaves. So miles are measured here, in true
+(haversine) miles:
+
+- ``RouteLine`` holds the route with the cumulative mileage of each point;
+  ``resample`` spaces its points evenly (every 0.5 mile by default).
+
+Pure numpy and GEOS; no database.
+"""
+
+import struct
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+from django.contrib.gis.geos import GEOSGeometry, LineString
+
+from stations.geocoding import EARTH_RADIUS_MILES, Point
+
+RESAMPLE_MILES = 0.5
+
+
+def great_circle_miles(lat1, lng1, lat2, lng2) -> np.ndarray:
+    """Great-circle distance between point pairs, in miles: the array form
+    of ``stations.geocoding.haversine_miles`` (arguments broadcast)."""
+    lat1, lng1, lat2, lng2 = (
+        np.radians(np.asarray(v, dtype=float)) for v in (lat1, lng1, lat2, lng2)
+    )
+    h = (
+        np.sin((lat2 - lat1) / 2) ** 2
+        + np.cos(lat1) * np.cos(lat2) * np.sin((lng2 - lng1) / 2) ** 2
+    )
+    return 2 * EARTH_RADIUS_MILES * np.arcsin(np.sqrt(np.clip(h, 0.0, 1.0)))
+
+
+def linestring(lat: np.ndarray, lng: np.ndarray, z: np.ndarray | None = None) -> LineString:
+    """A GEOS LineString (SRID 4326) from coordinate arrays, with an
+    optional Z value per point.
+
+    Built from WKB in one step: passing the coordinates to ``LineString()``
+    copies them point by point in Python, about 5 ms per thousand points.
+    """
+    columns = (lng, lat) if z is None else (lng, lat, z)
+    # LineString (2), with the EWKB Z flag when there is a Z: every GEOS
+    # version reads that form.
+    kind = 2 if z is None else 0x80000000 | 2
+    header = struct.pack("<BII", 1, kind, len(lat))  # little-endian
+    coordinates = np.column_stack(columns).astype("<f8").tobytes()
+    return GEOSGeometry(memoryview(header + coordinates), srid=4326)
+
+
+def step_miles(lat: np.ndarray, lng: np.ndarray) -> np.ndarray:
+    """Distance between consecutive points, in miles."""
+    return great_circle_miles(lat[:-1], lng[:-1], lat[1:], lng[1:])
+
+
+@dataclass(frozen=True, eq=False)
+class RouteLine:
+    """A route's points with the mileage from the start to each.
+
+    Consecutive duplicate points are dropped, so ``miles`` strictly
+    increases.
+    """
+
+    lat: np.ndarray
+    lng: np.ndarray
+    miles: np.ndarray
+
+    @classmethod
+    def from_points(cls, points: Sequence[Point]) -> RouteLine:
+        coordinates = np.asarray(points, dtype=float).reshape(-1, 2)
+        if len(coordinates) < 2 or not np.isfinite(coordinates).all():
+            raise ValueError("a route needs at least two finite points")
+        lat, lng = coordinates[:, 0], coordinates[:, 1]
+        steps = step_miles(lat, lng)
+        keep = np.concatenate(([True], steps > 0))
+        if keep.sum() < 2:
+            raise ValueError("a route needs two distinct points")
+        miles = np.concatenate(([0.0], np.cumsum(steps[keep[1:]])))
+        return cls(lat[keep], lng[keep], miles)
+
+    @property
+    def length_miles(self) -> float:
+        return float(self.miles[-1])
+
+    def linestring(self) -> LineString:
+        return linestring(self.lat, self.lng)
+
+
+def resample(line: RouteLine, every_miles: float = RESAMPLE_MILES) -> RouteLine:
+    """The same route with a point every ``every_miles`` (and at the end).
+
+    Points between two of the route's own are interpolated along that
+    stretch, which is a few hundred metres at most for provider geometry.
+    """
+    if not every_miles > 0:
+        raise ValueError("every_miles must be positive")
+    marks = np.arange(0.0, line.length_miles, every_miles)
+    # Rounding can put arange's last mark on the end itself; keep it once.
+    marks = np.append(marks[marks < line.length_miles], line.length_miles)
+    lat = np.interp(marks, line.miles, line.lat)
+    lng = np.interp(marks, line.miles, line.lng)
+    # The mileage of the resampled points is the original route's, so it
+    # stays exact even where interpolation cuts a corner.
+    return RouteLine(lat, lng, marks)

@@ -14,7 +14,7 @@ The CSV has no coordinates, and its addresses are mostly highway exits. We geoco
 
 The output, `stations/data/stations_geocoded.csv` (with lat, lng, geocode_source), is committed to the repo.
 **Known limitation:** coordinates are city centres; the 5-mile corridor absorbs most of the error. Snapping stations to the real highway exit is a next step.
-`build_stations.py` uses only the standard library and httpx, and runs in the `web` container (`docker compose run --rm web python scripts/build_stations.py`).
+`build_stations.py` uses only the standard library and httpx, and runs in the `web` container (`docker compose run --rm web python -m scripts.build_stations --input task/fuel-prices-for-be-assessment.csv`).
 
 ## 2. Routing provider: unchanged
 

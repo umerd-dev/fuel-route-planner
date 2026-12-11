@@ -6,8 +6,8 @@ pipeline and unit-tested on small CSV snippets.
 
 import csv
 import re
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -128,3 +128,23 @@ def normalize_row(row: dict[str, str]) -> StationRecord:
 def is_us_station(record: StationRecord) -> bool:
     """True for stations in the contiguous USA (48 states + DC)."""
     return record.state in CONTIGUOUS_US_STATES
+
+
+def deduplicate(records: Iterable[StationRecord]) -> list[StationRecord]:
+    """Merge rows that share an OPIS ID, keeping the lowest price.
+
+    The same truck stop appears up to 6 times (name variants such as
+    "PILOT TRAVEL CENTER #1243" / "PILOT #1243", different rack prices). A
+    driver pays the cheapest available price, so that row wins; ties keep the
+    first occurrence. The merged row count is kept for auditing.
+    """
+    best: dict[int, StationRecord] = {}
+    counts: dict[int, int] = {}
+    for record in records:
+        counts[record.opis_id] = counts.get(record.opis_id, 0) + 1
+        current = best.get(record.opis_id)
+        if current is None or record.price < current.price:
+            best[record.opis_id] = record
+    return [
+        replace(record, duplicate_count=counts[opis_id]) for opis_id, record in sorted(best.items())
+    ]

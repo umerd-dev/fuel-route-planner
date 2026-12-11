@@ -1,0 +1,240 @@
+import io
+import json
+
+import httpx
+import pytest
+import respx
+
+from stations import geocoding
+from stations.geocoding import (
+    AmbiguousPlace,
+    Geocoder,
+    Match,
+    NominatimLookup,
+    PlaceIndex,
+    Point,
+    census_name_keys,
+    normalize_place,
+    read_census_gazetteer,
+    read_geonames,
+    unambiguous,
+)
+
+CENSUS_HEADER = "USPS|GEOID|NAME|INTPTLAT|INTPTLONG                                      \n"
+
+
+@pytest.mark.parametrize(
+    ("variant", "canonical"),
+    [
+        ("Mc Calla", "McCalla"),
+        ("De Forest", "DeForest"),
+        ("St. Johns", "Saint Johns"),
+        ("Ft Worth", "Fort Worth"),
+        ("Mt Pleasant", "Mount Pleasant"),
+        ("N Little Rock", "North Little Rock"),
+        ("O'Fallon", "OFallon"),
+        ("  big   cabin ", "Big Cabin"),
+    ],
+)
+def test_normalize_place_matches_spelling_variants(variant, canonical):
+    assert normalize_place(variant) == normalize_place(canonical)
+
+
+def test_normalize_place_keeps_a_lone_direction_letter():
+    assert normalize_place("N") == "N"
+
+
+@pytest.mark.parametrize(
+    ("census_name", "key", "aliases"),
+    [
+        ("Abbeville city", "ABBEVILLE", []),
+        ("Lake in the Hills village", "LAKEINTHEHILLS", []),
+        ("Indianapolis city (balance)", "INDIANAPOLIS", []),
+        ("Boise City city", "BOISECITY", ["BOISE"]),
+        (
+            "Louisville/Jefferson County metro government (balance)",
+            "LOUISVILLEJEFFERSONCOUNTY",
+            ["LOUISVILLE"],
+        ),
+        ("Lynchburg, Moore County metropolitan government", "LYNCHBURGMOORECOUNTY", ["LYNCHBURG"]),
+        (
+            "Augusta-Richmond County consolidated government (balance)",
+            "AUGUSTARICHMONDCOUNTY",
+            ["AUGUSTA"],
+        ),
+    ],
+)
+def test_census_name_keys(census_name, key, aliases):
+    assert census_name_keys(census_name) == (key, aliases)
+
+
+def test_place_index_answers_for_unique_and_nearby_duplicates():
+    index = PlaceIndex()
+    index.add("SPRINGFIELD", "IL", Point(39.80, -89.64))
+    index.add("SPRINGFIELD", "IL", Point(39.90, -89.60))  # ~7 miles away: same place
+
+    assert index.lookup("Springfield", "IL") == Point(39.80, -89.64)
+    assert index.lookup("Springfield", "MO") is None
+
+
+def test_place_index_refuses_ambiguous_names():
+    index = PlaceIndex()
+    index.add("WASHINGTON", "PA", Point(40.17, -80.25))
+    index.add("WASHINGTON", "PA", Point(41.90, -76.40))  # ~200 miles away
+
+    with pytest.raises(AmbiguousPlace):
+        index.lookup("Washington", "PA")
+
+
+def test_unambiguous_compares_every_pair():
+    west, middle, east = Point(40.0, -80.40), Point(40.0, -80.0), Point(40.0, -79.60)
+
+    assert unambiguous([middle, west]) == middle  # ~21 miles apart
+    assert unambiguous([middle, west, east]) is None  # west to east is ~42 miles
+    assert unambiguous([]) is None
+
+
+def test_read_census_gazetteer_prefers_incorporated_places():
+    text = CENSUS_HEADER + (
+        "IN|1|Marion city|40.549986|-85.66042      \n"
+        "IN|2|Marion CDP|39.589618|-85.755854      \n"
+        "GA|3|Augusta-Richmond County consolidated government (balance)|33.36|-82.07\n"
+    )
+    index = read_census_gazetteer(io.StringIO(text))
+    geocoder = Geocoder(
+        ("census", lookup)
+        for lookup in (index.names.lookup, index.cdps.lookup, index.aliases.lookup)
+    )
+
+    assert geocoder.geocode("Marion", "IN") == Match(Point(40.549986, -85.66042), "census")
+    assert geocoder.geocode("Augusta", "GA") == Match(Point(33.36, -82.07), "census")
+
+
+def geonames_row(name, code, state, feature_class="P", lat="40.0", lng="-78.0"):
+    columns = ["1", name, name, "", lat, lng, feature_class, code, "US", "", state]
+    return "\t".join([*columns, "", "", "", "0", "", "300", "America/New_York", "2024-01-01"])
+
+
+def test_read_geonames_keeps_only_populated_places():
+    text = "\n".join(
+        [
+            geonames_row("Breezewood", "PPL", "PA"),
+            geonames_row("Old Town", "PPLQ", "PA"),  # abandoned
+            geonames_row("Breezewood Reservoir", "RSV", "PA", feature_class="H"),
+        ]
+    )
+    index = read_geonames(io.StringIO(text))
+
+    assert index.lookup("Breezewood", "PA") == Point(40.0, -78.0)
+    assert index.lookup("Old Town", "PA") is None
+    assert index.lookup("Breezewood Reservoir", "PA") is None
+
+
+def test_geocoder_tries_sources_in_order():
+    first, second = PlaceIndex(), PlaceIndex()
+    second.add("BREEZEWOOD", "PA", Point(40.0, -78.0))
+    geocoder = Geocoder([("gazetteer", first.lookup), ("geonames", second.lookup)])
+
+    assert geocoder.geocode("Breezewood", "PA") == Match(Point(40.0, -78.0), "geonames")
+    assert geocoder.geocode("Nowhere", "PA") is None
+
+
+def test_geocoder_stops_at_an_ambiguous_name():
+    strong, weak = PlaceIndex(), PlaceIndex()
+    strong.add("MARION", "OH", Point(40.59, -83.13))
+    strong.add("MARION", "OH", Point(39.20, -81.50))  # ~130 miles away
+    weak.add("MARION", "OH", Point(39.20, -81.50))
+    geocoder = Geocoder([("gazetteer", strong.lookup), ("geonames", weak.lookup)])
+
+    assert geocoder.geocode("Marion", "OH") is None
+
+
+def nominatim_result(lat, lon, state):
+    return {"lat": str(lat), "lon": str(lon), "address": {"ISO3166-2-lvl4": f"US-{state}"}}
+
+
+@pytest.fixture
+def no_sleep(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(geocoding.time, "sleep", sleeps.append)
+    return sleeps
+
+
+@respx.mock
+def test_nominatim_returns_in_state_result_and_caches_it(tmp_path, no_sleep):
+    cache = tmp_path / "cache.json"
+    route = respx.get(NominatimLookup.URL).respond(
+        json=[nominatim_result(39.0, -77.0, "VA"), nominatim_result(36.2, -86.8, "TN")]
+    )
+    lookup = NominatimLookup(cache, min_interval=0)
+
+    assert lookup("Joelton", "TN") == Point(36.2, -86.8)
+    assert lookup("Joelton", "TN") == Point(36.2, -86.8)
+    assert NominatimLookup(cache)("Joelton", "TN") == Point(36.2, -86.8)
+
+    assert route.call_count == 1
+    request = route.calls.last.request
+    assert request.headers["User-Agent"] == NominatimLookup.USER_AGENT
+    assert request.url.params["q"] == "Joelton, TN, USA"
+    assert request.url.params["countrycodes"] == "us"
+    assert json.loads(cache.read_text()) == {"Joelton, TN": [36.2, -86.8]}
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "results",
+    [
+        [],
+        [{"lat": "36.0", "lon": "-86.0", "address": {}}],
+        [nominatim_result(39.60, -79.70, "WV"), nominatim_result(38.20, -80.80, "WV")],
+    ],
+    ids=["not-found", "no-state", "ambiguous"],
+)
+def test_nominatim_caches_no_answer(tmp_path, no_sleep, results):
+    cache = tmp_path / "cache.json"
+    route = respx.get(NominatimLookup.URL).respond(json=results)
+    lookup = NominatimLookup(cache, min_interval=0)
+
+    assert lookup("Mount Nebo", "WV") is None
+    assert lookup("Mount Nebo", "WV") is None
+    assert route.call_count == 1
+    assert json.loads(cache.read_text()) == {"Mount Nebo, WV": None}
+
+
+@respx.mock
+def test_nominatim_retries_rate_limits_and_timeouts(tmp_path, no_sleep):
+    route = respx.get(NominatimLookup.URL).mock(
+        side_effect=[
+            httpx.ReadTimeout("slow"),
+            httpx.Response(429),
+            httpx.Response(200, json=[nominatim_result(40.0, -78.0, "PA")]),
+        ]
+    )
+    lookup = NominatimLookup(tmp_path / "cache.json", min_interval=1)
+
+    assert lookup("Breezewood", "PA") == Point(40.0, -78.0)
+    assert route.call_count == 3
+    assert [s for s in no_sleep if s >= 2] == [2, 4]  # backoff between attempts
+
+
+@respx.mock
+def test_nominatim_gives_up_without_caching(tmp_path, no_sleep):
+    cache = tmp_path / "cache.json"
+    respx.get(NominatimLookup.URL).respond(503)
+    lookup = NominatimLookup(cache, min_interval=0)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        lookup("Breezewood", "PA")
+    assert not cache.exists()
+
+
+def test_nominatim_waits_between_requests(tmp_path, no_sleep, monkeypatch):
+    clock = iter([100.0, 100.2, 100.3, 101.5])  # before/after each request
+    monkeypatch.setattr(geocoding.time, "monotonic", lambda: next(clock))
+    with respx.mock:
+        respx.get(NominatimLookup.URL).respond(json=[])
+        lookup = NominatimLookup(tmp_path / "cache.json", min_interval=1)
+        lookup("A", "PA")
+        lookup("B", "PA")
+
+    assert no_sleep == [pytest.approx(0.9)]  # last request ended at 100.2

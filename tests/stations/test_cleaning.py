@@ -5,6 +5,7 @@ import pytest
 from stations.cleaning import (
     RowError,
     StationRecord,
+    clean,
     deduplicate,
     is_us_station,
     normalize_row,
@@ -127,3 +128,25 @@ def test_deduplicate_tie_keeps_first_row():
     (result,) = deduplicate([first, second])
 
     assert result.name == "FIRST"
+
+
+def test_clean_counts_every_stage(tmp_path):
+    path = tmp_path / "prices.csv"
+    path.write_text(
+        HEADER
+        + '20,PILOT TRAVEL CENTER #1243,"I-8, EXIT 119",Gila Bend,AZ,930,3.899\n'
+        + '20,PILOT #1243,"I-8, EXIT 119",Gila Bend,AZ,930,3.799\n'
+        + '9,KWIK TRIP #796,"I-94, EXIT 143",Tomah,WI,420,3.287\n'
+        + '55,FLYING J,"HWY 401, EXIT 1",Toronto,ON,1,4.10\n'
+        + '77,BROKEN ROW,"I-1, EXIT 1",Nowhere,TX,1,n/a\n'
+        + '88,TYPO STATE,"I-2, EXIT 2",Somewhere,XX,1,3.50\n'
+    )
+
+    stations, report = clean(read_rows(path))
+
+    assert [s.opis_id for s in stations] == [9, 20]
+    assert report.rows_read == 6
+    assert report.rejected == {"invalid_price": 1, "invalid_state": 1}
+    assert report.non_us_by_state == {"ON": 1}
+    assert report.duplicate_rows_merged == 1
+    assert report.stations == 2

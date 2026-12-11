@@ -1,6 +1,8 @@
 from decimal import Decimal
 
+from stations import dataset
 from stations.dataset import COLUMNS, GeocodedStation, write_stations
+from stations.models import Station
 
 
 def test_write_stations_writes_every_field(tmp_path):
@@ -25,3 +27,8 @@ def test_write_stations_writes_every_field(tmp_path):
         '7,WOODSHED OF BIG CABIN,"I-44, EXIT 283 & US-69",Big Cabin,OK,,3.00733333,1,'
         "36.537602,-95.229368,gazetteer\n"
     )
+
+
+def test_geocode_sources_match_model_choices():
+    assert {dataset.GAZETTEER, dataset.GEONAMES, dataset.NOMINATIM} == dataset.SOURCES
+    assert set(Station.GeocodeSource.values) == dataset.SOURCES

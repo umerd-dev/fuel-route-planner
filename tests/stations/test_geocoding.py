@@ -23,7 +23,6 @@ from stations.geocoding import (
     read_geonames,
     unambiguous,
 )
-from stations.models import Station
 
 CENSUS_HEADER = "USPS|GEOID|NAME|INTPTLAT|INTPTLONG                                      \n"
 
@@ -242,12 +241,6 @@ def test_nominatim_waits_between_requests(tmp_path, no_sleep, monkeypatch):
     assert no_sleep == [pytest.approx(0.9)]  # last request ended at 100.2
 
 
-def test_geocode_sources_match_model_choices():
-    assert {geocoding.GAZETTEER, geocoding.GEONAMES, geocoding.NOMINATIM} == set(
-        Station.GeocodeSource.values
-    )
-
-
 def test_geocode_stations_looks_up_each_city_once():
     calls = []
 
@@ -353,10 +346,6 @@ def test_overrides_win_over_ambiguous_sources():
 
     assert (geocoded[0].lat, geocoded[0].lng) == (41.319383, -88.160248)
     assert {o.city: n for o, n in report.overridden.items()} == {"Wilmington": 1}
-
-
-def test_override_sources_match_model_choices():
-    assert set(Station.GeocodeSource.values) == geocoding.SOURCES
 
 
 def test_check_overrides_in_state_rejects_coordinates_from_another_state():

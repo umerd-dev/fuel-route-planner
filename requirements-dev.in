@@ -1,0 +1,13 @@
+# Development and test dependencies. Compile with:
+#   pip-compile --strip-extras requirements-dev.in
+-c requirements.txt
+-r requirements.in
+pytest~=9.2
+pytest-django~=4.14
+pytest-cov~=7.1
+pytest-socket~=0.8
+hypothesis~=6.173
+respx~=0.23
+ruff~=0.17
+pip-tools~=7.7
+pre-commit

@@ -1,0 +1,13 @@
+# Runtime dependencies. Compile with:
+#   pip-compile --strip-extras requirements.in
+# GDAL/GEOS/PROJ are system libraries installed in the Docker image (apt),
+# not Python packages.
+Django~=6.1.4
+djangorestframework~=3.18
+drf-spectacular~=0.30
+django-environ~=0.14
+psycopg[binary]~=3.3
+httpx~=0.29
+numpy~=2.5
+gunicorn~=27.0
+whitenoise~=6.12

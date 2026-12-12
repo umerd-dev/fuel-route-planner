@@ -1,10 +1,17 @@
+from django.conf import settings
 from django.db import connection
+from django.http import HttpRequest, HttpResponse
+from django.shortcuts import render
+from django.utils.csp import CSP
+from django.utils.decorators import method_decorator
+from django.views import View
+from django.views.decorators.csp import csp_override
 from drf_spectacular.utils import OpenApiExample, OpenApiResponse, extend_schema
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from routing.exceptions import error_response
+from routing.exceptions import TripError, error_response, trip_error
 from routing.serializers import (
     ErrorSerializer,
     HealthSerializer,
@@ -14,6 +21,42 @@ from routing.serializers import (
 )
 from routing.services import plan_trip
 from stations.models import Station
+
+LEAFLET = {
+    "css": "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
+    "css_integrity": "sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=",
+    "js": "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+    "js_integrity": "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=",
+}
+# The map page runs no inline script: the plan is JSON (json_script) and the
+# code is a static file. Leaflet comes from unpkg, pinned by hash, and only
+# its two files are allowed: unpkg serves any npm package.
+MAP_CSP = {
+    "default-src": [CSP.SELF],
+    "script-src": [CSP.SELF, LEAFLET["js"]],
+    "style-src": [CSP.SELF, LEAFLET["css"]],
+    "img-src": [CSP.SELF, "data:", "https://tile.openstreetmap.org"],
+    "object-src": [CSP.NONE],
+    "base-uri": [CSP.NONE],
+    "form-action": [CSP.SELF],
+    "frame-ancestors": [CSP.NONE],
+}
+FORM_FIELDS = ("start", "finish", "start_fuel_gallons", "max_detour_miles")
+
+
+def planned(request: HttpRequest, params: dict) -> dict:
+    """The response for a valid request: the trip planned.
+
+    Both views use it; plan_trip's failures are raised for each to report.
+    """
+    trip = plan_trip(
+        params["start"],
+        params["finish"],
+        start_fuel_gallons=params["start_fuel_gallons"],
+        max_detour_miles=params["max_detour_miles"],
+    )
+    data = trip_response(trip, params["start"], params["finish"])
+    return RoutePlanResponseSerializer(data).data
 
 
 def error(description: str) -> OpenApiResponse:
@@ -62,15 +105,7 @@ class RoutePlanView(APIView):
     def post(self, request: Request) -> Response:
         query = RoutePlanRequestSerializer(data=request.data)
         query.is_valid(raise_exception=True)
-        params = query.validated_data
-        trip = plan_trip(
-            params["start"],
-            params["finish"],
-            start_fuel_gallons=params["start_fuel_gallons"],
-            max_detour_miles=params["max_detour_miles"],
-        )
-        data = trip_response(trip, params["start"], params["finish"])
-        return Response(RoutePlanResponseSerializer(data).data)
+        return Response(planned(request, query.validated_data))
 
 
 class HealthView(APIView):
@@ -94,3 +129,41 @@ class HealthView(APIView):
                 503, "no_stations", "No stations are loaded; run manage.py load_stations."
             )
         return Response({"status": "ok", "stations": stations})
+
+
+@method_decorator(csp_override(MAP_CSP), name="dispatch")
+class RouteMapView(View):
+    """GET /api/v1/route/map/?start=...&finish=...: the plan on a Leaflet map.
+
+    Takes the same fields as the API, as query parameters, and runs the same
+    planner, so a trip already planned through the API is not routed again.
+    Failures are shown on the page with the API's status and code. Without
+    a query it shows the empty form. Only GET is served: a HEAD (a link
+    checker, say) would plan the trip just to drop the page.
+    """
+
+    http_method_names = ("get",)
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        # The form keeps what was asked, so it can be corrected.
+        page = {
+            "form": {name: request.GET.get(name, "") for name in FORM_FIELDS},
+            "default_detour": settings.FUEL_PLANNER["DEFAULT_MAX_DETOUR_MILES"],
+        }
+        if not any(name in request.GET for name in FORM_FIELDS):
+            return render(request, "routing/base.html", page)
+        query = RoutePlanRequestSerializer(data=request.GET)
+        if not query.is_valid():
+            return failed(request, page, TripError.invalid(query.errors))
+        try:
+            plan = planned(request, query.validated_data)
+        except Exception as exc:
+            if (failure := trip_error(exc)) is None:
+                raise
+            return failed(request, page, failure)
+        return render(request, "routing/map.html", page | {"plan": plan, "leaflet": LEAFLET})
+
+
+def failed(request: HttpRequest, page: dict, failure: TripError) -> HttpResponse:
+    page = page | {"error": failure}
+    return render(request, "routing/map_error.html", page, status=failure.status)

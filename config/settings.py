@@ -40,10 +40,13 @@ INSTALLED_APPS = [
     "rest_framework",
     "drf_spectacular",
     "stations",
+    "routing",
 ]
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    # Sends no policy by default; views set theirs with csp_override.
+    "django.middleware.csp.ContentSecurityPolicyMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",

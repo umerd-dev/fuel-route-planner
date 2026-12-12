@@ -17,6 +17,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from config.middleware import log_fields
 from routing.exceptions import TripError, error_response, trip_error
 from routing.locations import MAX_LENGTH
 from routing.serializers import (
@@ -110,12 +111,24 @@ def planned(request: HttpRequest, params: dict) -> dict:
     """The response for a valid request: the trip planned, with its map link.
 
     Both views use it; plan_trip's failures are raised for each to report.
+    The inputs are logged first, so a failed plan's log line has them too.
     """
+    log_fields(request, trip=dict(params))
     trip = plan_trip(
         params["start"],
         params["finish"],
         start_fuel_gallons=params["start_fuel_gallons"],
         max_detour_miles=params["max_detour_miles"],
+    )
+    meta = trip.meta
+    log_fields(
+        request,
+        provider=trip.route.provider,
+        routing_api_calls=meta.routing_api_calls,
+        geocoding_api_calls=meta.geocoding_api_calls,
+        route_cache_hit=meta.route_cache_hit,
+        stops=len(trip.stops),
+        plan_ms=meta.timings_ms["total"],
     )
     data = trip_response(trip, params["start"], params["finish"])
     data["map_url"] = map_url(request, params)
@@ -267,4 +280,6 @@ def failed(request: HttpRequest, page: dict, failure: TripError) -> HttpResponse
         if failure.code == "validation_error"
         else [],
     }
-    return render(request, "routing/map_error.html", page, status=failure.status)
+    response = render(request, "routing/map_error.html", page, status=failure.status)
+    response.error_code = failure.code  # for the request log
+    return response

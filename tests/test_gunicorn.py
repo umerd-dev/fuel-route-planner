@@ -16,3 +16,8 @@ def test_a_worker_outlasts_the_slowest_planning_request():
     slowest_call = CONNECT_ATTEMPTS * TIMEOUT.connect + TIMEOUT.read
 
     assert CONFIG["timeout"] > PROVIDER_CALLS * slowest_call
+
+
+def test_requests_are_logged_by_the_app_not_by_gunicorn():
+    # gunicorn's access log would repeat each request the app logs.
+    assert CONFIG["accesslog"] is None

@@ -102,7 +102,9 @@ def error_response(
     status_code: int, code: str, message: str, details: dict | None = None
 ) -> Response:
     body = {"error": {"code": code, "message": message, "details": details or {}}}
-    return Response(body, status=status_code)
+    response = Response(body, status=status_code)
+    response.error_code = code  # for the request log
+    return response
 
 
 def trip_error(exc: Exception) -> TripError | None:
@@ -159,6 +161,7 @@ def api_exception_handler(exc: Exception, context: dict) -> Response:
     response.data = {
         "error": {"code": error.code, "message": error.message, "details": error.details}
     }
+    response.error_code = error.code  # for the request log
     return response
 
 

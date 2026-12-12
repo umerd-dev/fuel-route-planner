@@ -12,5 +12,6 @@ services:
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     environment:
       DJANGO_DEBUG: "true"
+      LOG_FORMAT: plain
     volumes:
       - .:/app

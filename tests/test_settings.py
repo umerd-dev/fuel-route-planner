@@ -85,3 +85,8 @@ def test_an_https_deployment_passes_djangos_deploy_checks():
     assert result.returncode == 0, result.stderr
     warnings = set(re.findall(r"\((security\.\w+)\)", result.stdout + result.stderr))
     assert warnings <= OWNER_DECISIONS
+
+
+def test_the_cache_has_room_for_every_clients_plan_counts(load):
+    # Tests use an in-memory cache of their own (tests/conftest.py).
+    assert load().CACHES["default"]["OPTIONS"]["MAX_ENTRIES"] == 100_000

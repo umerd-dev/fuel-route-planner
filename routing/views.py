@@ -12,6 +12,7 @@ from django.views import View
 from django.views.decorators.csp import csp_override
 from drf_spectacular.utils import OpenApiExample, OpenApiResponse, extend_schema
 from rest_framework import serializers
+from rest_framework.exceptions import Throttled
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -29,6 +30,7 @@ from routing.serializers import (
     trip_response,
 )
 from routing.services import plan_trip
+from routing.throttling import plan_throttle_wait
 from stations.models import Station
 
 LEAFLET = {
@@ -153,6 +155,11 @@ class RoutePlanView(APIView):
                 "location_not_found, location_outside_usa, no_route_found or no_feasible_fuel_plan."
             ),
             502: error("routing_provider_error or geocoding_provider_error."),
+            429: error(
+                "throttled: too many plans from this address, per minute or per day "
+                "(set per deployment, shared with the map page). Retry-After gives the "
+                "seconds to wait."
+            ),
             503: error("database_unavailable."),
             504: error("routing_provider_timeout or geocoding_provider_timeout."),
         },
@@ -177,6 +184,8 @@ class RoutePlanView(APIView):
     def post(self, request: Request) -> Response:
         query = RoutePlanRequestSerializer(data=request.data)
         query.is_valid(raise_exception=True)
+        if (wait := plan_throttle_wait(request, self)) is not None:
+            raise Throttled(wait)
         return Response(planned(request, query.validated_data))
 
 
@@ -229,7 +238,12 @@ class RouteMapView(View):
         query = RoutePlanRequestSerializer(data=request.GET)
         if not query.is_valid():
             return failed(request, page, TripError.invalid(query.errors))
-        try:
+        try:  # the limits' counts live in the cache, so in the database
+            if (wait := plan_throttle_wait(request, self)) is not None:
+                failure = TripError.throttled(wait)
+                response = failed(request, page, failure)
+                response["Retry-After"] = str(failure.details["retry_after_seconds"])
+                return response
             plan = planned(request, query.validated_data)
         except Exception as exc:
             if (failure := trip_error(exc)) is None:

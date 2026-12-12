@@ -107,6 +107,9 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # --- Cache ------------------------------------------------------------------
 # Database cache by default: shared by all gunicorn workers, no extra service.
 CACHES = {"default": env.cache("CACHE_URL", default="dbcache://django_cache")}
+# Django keeps 300 entries by default, then drops a third of them: room for
+# every client's throttle counts beside the cached geocodes and routes.
+CACHES["default"].setdefault("OPTIONS", {}).setdefault("MAX_ENTRIES", 100_000)
 
 # --- Auth / i18n / static ---------------------------------------------------
 AUTH_PASSWORD_VALIDATORS = [
@@ -132,6 +135,17 @@ STORAGES = {
 REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "EXCEPTION_HANDLER": "routing.exceptions.api_exception_handler",
+    # Proxies in front of the app that append to X-Forwarded-For. 0 uses
+    # the connecting address: otherwise a client could pick its own
+    # address in that header and dodge the planning limits.
+    "NUM_PROXIES": env.int("DJANGO_NUM_PROXIES", default=0),
+}
+
+# Trip plans per client address, the API and the map page together
+# (routing/throttling.py): each may spend geocoding and routing quota.
+PLAN_THROTTLE_RATES = {
+    "plan_burst": env("PLAN_THROTTLE_BURST", default="20/min"),
+    "plan_daily": env("PLAN_THROTTLE_DAILY", default="500/day"),
 }
 
 SPECTACULAR_SETTINGS = {

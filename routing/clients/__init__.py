@@ -7,6 +7,7 @@ profile) and there is no geocoder.
 """
 
 import logging
+from dataclasses import replace
 
 from django.conf import settings
 
@@ -43,7 +44,8 @@ logger = logging.getLogger(__name__)
 
 
 class FallbackRoutingClient:
-    """Ask ``primary``; if the provider fails, ask ``fallback``.
+    """Ask ``primary``; if the provider fails, ask ``fallback``, and mark
+    its route as a fallback one (two calls were made).
 
     NoRouteFound is an answer, not a failure: it is passed on as is.
     """
@@ -57,7 +59,7 @@ class FallbackRoutingClient:
             return self.primary.route(start, end)
         except ProviderError as exc:
             logger.warning("primary routing provider failed (%s); using the fallback", exc)
-            return self.fallback.route(start, end)
+            return replace(self.fallback.route(start, end), fallback=True)
 
 
 def routing_client() -> RoutingClient:

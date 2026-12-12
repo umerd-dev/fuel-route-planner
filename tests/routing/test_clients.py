@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -215,8 +216,17 @@ ROUTE = Route((CHICAGO, LOS_ANGELES), 2000.0, 1.0, "stub", "stub")
 def test_fallback_is_used_when_the_primary_provider_fails(failure):
     primary, fallback = Stub(failure), Stub(ROUTE)
 
-    assert FallbackRoutingClient(primary, fallback).route(CHICAGO, LOS_ANGELES) is ROUTE
+    route = FallbackRoutingClient(primary, fallback).route(CHICAGO, LOS_ANGELES)
+
+    assert route == replace(ROUTE, fallback=True)
     assert (primary.calls, fallback.calls) == (1, 1)
+
+
+def test_a_route_from_the_primary_is_not_a_fallback_one():
+    route = FallbackRoutingClient(Stub(ROUTE), Stub(ROUTE)).route(CHICAGO, LOS_ANGELES)
+
+    assert route is ROUTE
+    assert not route.fallback
 
 
 def test_no_route_from_the_primary_is_final():

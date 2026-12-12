@@ -23,6 +23,7 @@ class Route:
     duration_seconds: float
     provider: str
     profile: str
+    fallback: bool = False  # the primary provider failed, so a second one answered
 
 
 @dataclass(frozen=True)

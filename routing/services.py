@@ -1,7 +1,7 @@
 """Plan a trip: from two place names to the cheapest fuel stops.
 
     resolve start and finish   0-2 geocoding calls (gazetteer and cache first)
-    route                      1 routing call
+    route                      1 routing call (0 when cached)
     stations near the route    1 SQL query (stations.repository)
     mile markers               numpy (routing.geometry)
     fuel plan                  pure Python (routing.optimizer)
@@ -10,10 +10,11 @@ The views only translate HTTP; everything a trip needs happens here, so it
 can be used and tested without a request.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.cache import cache
 
 from routing.clients import geocoding_client, routing_client
 from routing.clients.base import (
@@ -27,7 +28,14 @@ from routing.clients.base import (
 from routing.geometry import RouteLine, mile_markers, resample
 from routing.locations import InvalidLocation, Location, LocationError, resolve
 from routing.optimizer import Candidate, FuelPlan, Purchase, plan_fuel
+from stations.geocoding import Point
 from stations.repository import NearbyStation, PostgisStationRepository, StationRepository
+
+# A route is kept a day. A fallback route (OSRM's car route, after ORS
+# failed) is kept an hour, so the truck route replaces it soon after ORS is
+# back.
+ROUTE_TTL = 24 * 3600
+FALLBACK_ROUTE_TTL = 3600
 
 
 class TripLocationError(Exception):
@@ -63,7 +71,7 @@ class Stop:
 class Trip:
     start: Location
     finish: Location
-    route: Route
+    route: Route  # the provider's answer, without its points: ``line`` has them
     line: RouteLine  # the route as measured here: its length is the trip's
     stops: tuple[Stop, ...]
     fuel: FuelPlan
@@ -97,11 +105,7 @@ def plan_trip(
     if origin.point == destination.point:
         raise TripLocationError("finish", InvalidLocation("start and finish are the same place"))
 
-    route = (routing or routing_client()).route(origin.point, destination.point)
-    try:
-        line = RouteLine.from_points(route.coordinates)
-    except ValueError as exc:  # every point the same: nothing to drive
-        raise NoRouteFound("the route has no length") from exc
+    route, line, _ = cached_route(routing or routing_client(), origin.point, destination.point)
 
     stations = (repository or PostgisStationRepository()).find_near_route(line, max_detour_miles)
     miles = mile_markers(resample(line), [station.point for station in stations])
@@ -132,3 +136,25 @@ def _resolve(field: str, text: str, geocoder: GeocodingClient | None) -> Locatio
         raise GeocodingTimeout(str(exc)) from exc
     except ProviderError as exc:
         raise GeocodingFailed(str(exc)) from exc
+
+
+def cached_route(client: RoutingClient, start: Point, end: Point) -> tuple[Route, RouteLine, bool]:
+    """The route from ``start`` to ``end`` (without its points), its line,
+    and whether the provider was called.
+
+    Keyed on the points to 5 decimal places (about a metre), so the same
+    trip asked again, by any name for the same places, is not routed twice.
+    The line is cached as numpy arrays, which load far faster than the
+    provider's points. Raises NoRouteFound for a route with no length.
+    """
+    key = f"route:v1:{start.lat:.5f},{start.lng:.5f};{end.lat:.5f},{end.lng:.5f}"
+    if (cached := cache.get(key)) is not None:
+        return *cached, False
+    route = client.route(start, end)
+    try:
+        line = RouteLine.from_points(route.coordinates)
+    except ValueError as exc:  # every point the same: nothing to drive
+        raise NoRouteFound("the route has no length") from exc
+    route = replace(route, coordinates=())
+    cache.set(key, (route, line), FALLBACK_ROUTE_TTL if route.fallback else ROUTE_TTL)
+    return route, line, True

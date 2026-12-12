@@ -8,13 +8,17 @@ import re
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 import respx
 from django.contrib.staticfiles import finders
+from django.utils.html import escape
 
 from routing.exceptions import trip_error
+from routing.serializers import LOCATION_HELP
 from routing.views import LEAFLET
 from tests.api.helpers import CHICAGO_LA, plan
+from tests.routing.fixtures import ORS_ROUTE_URL, ORS_SEARCH_URL, OSRM_ROUTE_URL
 
 MAP_URL = "/api/v1/route/map/"
 XSS = "</script><script>alert(1)</script>"
@@ -77,8 +81,49 @@ def test_the_form_keeps_what_was_asked(api, ors_route):
 
     page = api.get(MAP_URL, {**CHICAGO_LA, "max_detour_miles": "3"}).content.decode()
 
-    assert 'name="start" value="Chicago, IL"' in page
-    assert 'name="max_detour_miles" value="3"' in page
+    assert 'value="Chicago, IL"' in field(page, "start")
+    assert 'value="3"' in field(page, "max_detour_miles")
+
+
+def field(page: str, name: str) -> str:
+    """The markup of one form field: from its wrapper to the next field or the form's end."""
+    form = page[: page.index("</form>")]
+    start = form.rindex("<div", 0, form.index(f'id="field-{name}"'))
+    end = form.find('<div class="field', start + 1)
+    return form[start : end if end != -1 else None]
+
+
+def test_the_form_says_what_it_takes(api):
+    page = api.get(MAP_URL).content.decode()
+
+    assert escape(LOCATION_HELP) in page  # the API's own help for start and finish
+    fuel = field(page, "start_fuel_gallons")
+    assert 'type="number"' in fuel and 'min="0"' in fuel and 'max="50"' in fuel
+    assert 'step="0.001"' in fuel  # as many decimal places as the API takes
+    detour = field(page, "max_detour_miles")
+    assert 'min="0.1"' in detour and 'max="25"' in detour and 'step="0.01"' in detour
+    # Example trips are one click from a plan.
+    assert f'href="{MAP_URL}?start=Chicago%2C+IL&amp;finish=Los+Angeles%2C+CA"' in page
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("start", "source"),
+    [
+        ("Chicago, IL", "Census place"),
+        ("41.8781,-87.6298", "coordinates"),
+        ("1600 Pennsylvania Ave, Washington DC", "geocoded address"),
+    ],
+)
+def test_the_page_says_how_each_place_was_found(api, ors_route, geocoder, start, source):
+    ors_route()
+
+    response = api.get(MAP_URL, {"start": start, "finish": "Los Angeles, CA"})
+
+    assert response.status_code == 200
+    page = response.content.decode()
+    assert f'<span class="source">({source})</span>' in page
+    assert '<span class="source">(Census place)</span>' in page  # the finish
 
 
 @respx.mock
@@ -124,6 +169,76 @@ def test_bad_input_is_shown_with_its_field(api):
     assert "<strong>Finish</strong>" in page
     assert "<strong>Max detour</strong>" in page
     assert "<code>validation_error</code>" in page
+    # Each message is also next to its field, which is marked invalid.
+    for name in ("finish", "max_detour_miles"):
+        markup = field(page, name)
+        assert 'class="field invalid"' in markup and 'aria-invalid="true"' in markup
+        assert '<p class="field-error">' in markup
+    assert 'aria-invalid="true"' not in field(page, "start")
+
+
+@pytest.mark.parametrize(
+    ("start", "finish", "name", "message"),
+    [
+        ("91,0", "Chicago, IL", "start", "latitude must be within ±90"),
+        ("Chicago, IL", "chicago, il", "finish", "start and finish are the same place"),
+        ("21.3069,-157.8583", "Chicago, IL", "start", "outside the contiguous United States"),
+    ],
+)
+def test_a_place_that_cannot_be_used_is_marked_on_its_field(api, start, finish, name, message):
+    response = api.get(MAP_URL, {"start": start, "finish": finish})
+
+    assert response.status_code in (400, 422)
+    markup = field(response.content.decode(), name)
+    assert 'aria-invalid="true"' in markup
+    assert message in markup
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("ors", "fallback", "status", "code"),
+    [
+        (
+            {"return_value": httpx.Response(404, json={"error": {"code": 2010}})},
+            None,
+            422,
+            "no_route_found",
+        ),
+        (
+            {"return_value": httpx.Response(500)},
+            {"return_value": httpx.Response(500)},
+            502,
+            "routing_provider_error",
+        ),
+        (
+            {"side_effect": httpx.ReadTimeout("slow")},
+            {"side_effect": httpx.ReadTimeout("slow")},
+            504,
+            "routing_provider_timeout",
+        ),
+    ],
+)
+def test_a_routing_failure_is_shown(api, ors, fallback, status, code):
+    respx.post(ORS_ROUTE_URL).mock(**ors)
+    if fallback:
+        respx.get(url__startswith=OSRM_ROUTE_URL).mock(**fallback)
+
+    response = api.get(MAP_URL, CHICAGO_LA)
+
+    assert response.status_code == status
+    page = response.content.decode()
+    assert f"<code>{code}</code>" in page
+    assert 'aria-invalid="true"' not in page  # not any one field's fault
+
+
+@respx.mock
+def test_a_geocoder_failure_is_shown(api):
+    respx.get(ORS_SEARCH_URL).mock(return_value=httpx.Response(500))
+
+    response = api.get(MAP_URL, {"start": "350 Fifth Avenue, New York", "finish": "Boston, MA"})
+
+    assert response.status_code == 502
+    assert "<code>geocoding_provider_error</code>" in response.content.decode()
 
 
 @pytest.mark.usefixtures("no_geocoder_match")

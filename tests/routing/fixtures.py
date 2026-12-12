@@ -15,6 +15,7 @@ ORS_GEOCODE = "https://ors.test/pelias/v1"
 OSRM = "https://osrm.test"
 ORS_ROUTE_URL = f"{ORS}/v2/directions/driving-hgv/geojson"
 ORS_SEARCH_URL = f"{ORS_GEOCODE}/search"
+OSRM_ROUTE_URL = f"{OSRM}/route/v1/driving/"  # then the coordinates
 OSRM_CHICAGO_LA_URL = f"{OSRM}/route/v1/driving/-87.6298,41.8781;-118.2437,34.0522"
 
 

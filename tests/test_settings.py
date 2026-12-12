@@ -63,6 +63,8 @@ def test_https_only_redirects_and_secures_cookies(load):
     assert settings.SECURE_SSL_REDIRECT
     assert settings.SESSION_COOKIE_SECURE and settings.CSRF_COOKIE_SECURE
     assert settings.SECURE_HSTS_SECONDS == 600
+    # The container healthcheck calls the app over plain HTTP.
+    assert settings.SECURE_REDIRECT_EXEMPT == [r"^api/v1/health/$"]
 
 
 def test_an_https_deployment_passes_djangos_deploy_checks():

@@ -48,6 +48,14 @@ def geocoder():
 
 
 @pytest.fixture
+def no_geocoder_match():
+    """Make the ORS geocoder find nothing for any search."""
+    return respx.get(ORS_SEARCH_URL).mock(
+        return_value=httpx.Response(200, json=recorded("geocoding", "ors", "no_match"))
+    )
+
+
+@pytest.fixture
 def ors_down():
     """ORS fails and OSRM answers with its recorded Chicago-LA route.
 

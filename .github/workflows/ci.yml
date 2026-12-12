@@ -32,7 +32,7 @@ jobs:
         run: node --check routing/static/routing/map.js
 
       # The container runs as the checkout's owner, so tools can write to
-      # the mounted source tree (ruff's and pytest's caches).
+      # the mounted source tree (coverage data, ruff's cache).
       - name: Run the app container as the runner user
         run: |
           echo "APP_UID=$(id -u)" >> "$GITHUB_ENV"
@@ -72,8 +72,13 @@ jobs:
           docker compose run --rm web
           python manage.py spectacular --validate --fail-on-warn --file /tmp/schema.yml
 
-      - name: Tests (against PostGIS)
-        run: docker compose run --rm web pytest
+      # Fails below fail_under in pyproject.toml.
+      - name: Tests (against PostGIS), with coverage
+        run: docker compose run --rm web pytest --cov --cov-report=term --cov-report=markdown:coverage.md
+
+      - name: Coverage on the summary page
+        if: ${{ !cancelled() && hashFiles('coverage.md') != '' }}
+        run: cat coverage.md >> "$GITHUB_STEP_SUMMARY"
 
   image:
     name: Production image builds

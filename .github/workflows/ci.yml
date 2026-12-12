@@ -28,9 +28,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Map page script parses
-        run: node --check routing/static/routing/map.js
-
       # The container runs as the checkout's owner, so tools can write to
       # the mounted source tree (coverage data, ruff's cache).
       - name: Run the app container as the runner user
@@ -79,6 +76,33 @@ jobs:
       - name: Coverage on the summary page
         if: ${{ !cancelled() && hashFiles('coverage.md') != '' }}
         run: cat coverage.md >> "$GITHUB_STEP_SUMMARY"
+
+  hooks:
+    name: Pre-commit hooks and map script
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Map page script parses
+        run: node --check routing/static/routing/map.js
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      # Whitespace, YAML/TOML, large files and secrets, with the pre-commit
+      # version pinned in requirements-dev.txt. Ruff is left to the test
+      # job, which runs it from the image.
+      - name: Run the hooks on every file
+        env:
+          SKIP: ruff-check,ruff-format
+        run: |
+          pin=$(grep -m1 '^pre-commit==' requirements-dev.txt | cut -d' ' -f1)
+          pipx run "$pin" run --all-files --show-diff-on-failure
 
   image:
     name: Production image builds

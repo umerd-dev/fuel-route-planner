@@ -1,0 +1,27 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{% block title %}Fuel route planner{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'routing/map.css' %}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <aside class="panel">
+    <h1>Fuel route planner</h1>
+    <form class="plan-form" method="get" action="{% url 'route-map' %}">
+      <label>Start <input name="start" value="{{ form.start }}" maxlength="200" required placeholder="Chicago, IL"></label>
+      <label>Finish <input name="finish" value="{{ form.finish }}" maxlength="200" required placeholder="Los Angeles, CA"></label>
+      <div class="plan-form-row">
+        <label>Fuel at start (gal) <input name="start_fuel_gallons" value="{{ form.start_fuel_gallons }}" inputmode="decimal" placeholder="0"></label>
+        <label>Max detour (mi) <input name="max_detour_miles" value="{{ form.max_detour_miles }}" inputmode="decimal" placeholder="{{ default_detour }}"></label>
+      </div>
+      <button type="submit">Plan</button>
+    </form>
+    {% block panel %}{% endblock %}
+  </aside>
+  {% block main %}<main class="map map-empty"></main>{% endblock %}
+</body>
+</html>

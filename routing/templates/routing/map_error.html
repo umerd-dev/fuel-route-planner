@@ -1,0 +1,18 @@
+{% extends "routing/base.html" %}
+
+{% block title %}No fuel plan: {{ error.code }}{% endblock %}
+
+{% block panel %}
+  <section class="error" role="alert">
+    <h2>No fuel plan</h2>
+    <p>{{ error.message }}</p>
+    {% if error.code == "validation_error" %}
+      <ul>
+        {% for field, messages in error.details.items %}
+          <li><strong>{{ field }}</strong>: {{ messages|join:" " }}</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+    <p class="note">Error code: <code>{{ error.code }}</code></p>
+  </section>
+{% endblock %}

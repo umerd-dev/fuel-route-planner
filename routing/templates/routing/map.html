@@ -1,0 +1,46 @@
+{% extends "routing/base.html" %}
+{% load static %}
+
+{% block title %}{{ plan.start.label }} to {{ plan.finish.label }}: fuel plan{% endblock %}
+
+{% block head %}
+  <link rel="preconnect" href="https://unpkg.com" crossorigin>
+  <link rel="stylesheet" href="{{ leaflet.css }}" integrity="{{ leaflet.css_integrity }}" crossorigin="anonymous">
+  <script src="{{ leaflet.js }}" integrity="{{ leaflet.js_integrity }}" crossorigin="anonymous" defer></script>
+  <script src="{% static 'routing/map.js' %}" defer></script>
+{% endblock %}
+
+{% block panel %}
+  <section class="summary">
+    <h2>{{ plan.start.label }} &rarr; {{ plan.finish.label }}</h2>
+    <dl>
+      <dt>Distance</dt><dd>{{ plan.distance_miles|floatformat:1 }} mi</dd>
+      <dt>Driving time</dt><dd>{{ plan.duration_hours|floatformat:1 }} h</dd>
+      <dt>Fuel stops</dt><dd>{{ plan.fuel_stops|length }}</dd>
+      <dt>Fuel bought</dt><dd>{{ plan.total_gallons }} gal</dd>
+      <dt>Total fuel cost</dt><dd class="total">${{ plan.total_fuel_cost }}</dd>
+    </dl>
+    <p class="note">
+      {{ plan.vehicle.range_miles }}-mile range at {{ plan.vehicle.mpg }} mpg.
+      Routed by {{ plan.routing_provider }} ({{ plan.routing_profile }}){% if plan.meta.route_cache_hit %}, from the cache{% endif %}.
+    </p>
+  </section>
+  {% if plan.fuel_stops %}
+    <ol class="stops">
+      {% for stop in plan.fuel_stops %}
+        <li>
+          <strong>{{ stop.name }}</strong>
+          <span>{{ stop.city }}, {{ stop.state }} &middot; mile {{ stop.mile_marker|floatformat:1 }}</span>
+          <span>{{ stop.gallons }} gal at ${{ stop.price_per_gallon }} = <strong>${{ stop.cost }}</strong></span>
+        </li>
+      {% endfor %}
+    </ol>
+  {% else %}
+    <p class="note">The fuel in the tank covers the trip: no stop is needed.</p>
+  {% endif %}
+{% endblock %}
+
+{% block main %}
+  <main id="map" class="map" aria-label="Map of the route and fuel stops"></main>
+  {{ plan.geojson|json_script:"plan-data" }}
+{% endblock %}

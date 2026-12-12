@@ -3,10 +3,12 @@
     {"error": {"code": "...", "message": "...", "details": {...}}}
 
 ``code`` is stable and meant for programs; ``message`` is for people.
-Installed as DRF's EXCEPTION_HANDLER.
+Installed as DRF's EXCEPTION_HANDLER. ``trip_error`` maps the planner's
+failures for any view, so the HTML map page reports them the same way.
 """
 
 import logging
+from dataclasses import dataclass, field
 
 from django.core.exceptions import PermissionDenied
 from django.db import DatabaseError
@@ -64,6 +66,21 @@ FIXED_ERRORS: tuple[tuple[type[Exception], int, str, str], ...] = (
 )
 
 
+@dataclass(frozen=True)
+class TripError:
+    """How to report a failure: HTTP status, stable code, message, details."""
+
+    status: int
+    code: str
+    message: str
+    details: dict = field(default_factory=dict)
+
+    @classmethod
+    def invalid(cls, details: dict) -> TripError:
+        """A request that is not valid; ``details`` has messages per field."""
+        return cls(400, "validation_error", "The request is not valid.", details)
+
+
 def error_response(
     status_code: int, code: str, message: str, details: dict | None = None
 ) -> Response:
@@ -71,11 +88,12 @@ def error_response(
     return Response(body, status=status_code)
 
 
-def api_exception_handler(exc: Exception, context: dict) -> Response:
+def trip_error(exc: Exception) -> TripError | None:
+    """How to report a failure of plan_trip, or None if it is not one."""
     if isinstance(exc, TripLocationError):
         return _location_error(exc)
     if isinstance(exc, NoFeasiblePlan):
-        return error_response(
+        return TripError(
             422,
             "no_feasible_fuel_plan",
             "No sequence of fuel stops reaches the finish: a stretch of the route has "
@@ -87,12 +105,18 @@ def api_exception_handler(exc: Exception, context: dict) -> Response:
             },
         )
     if isinstance(exc, NoRouteFound):
-        return error_response(422, "no_route_found", f"No driving route was found: {exc}.")
+        return TripError(422, "no_route_found", f"No driving route was found: {exc}.")
     for kind, status_code, code, message in FIXED_ERRORS:
         if isinstance(exc, kind):
             if isinstance(exc, DatabaseError):
                 logger.exception("database error while handling a request", exc_info=exc)
-            return error_response(status_code, code, message)
+            return TripError(status_code, code, message)
+    return None
+
+
+def api_exception_handler(exc: Exception, context: dict) -> Response:
+    if (error := trip_error(exc)) is not None:
+        return error_response(error.status, error.code, error.message, error.details)
 
     # Django's own, as DRF's handler would convert them, so they get a code.
     if isinstance(exc, Http404):
@@ -106,22 +130,22 @@ def api_exception_handler(exc: Exception, context: dict) -> Response:
     # Rewrite DRF's body in place: its status and headers (Allow on 405,
     # Retry-After on 429...) stay as they are.
     if isinstance(exc, ValidationError):
-        details = response.data if isinstance(response.data, dict) else {"errors": response.data}
-        code, message = "validation_error", "The request is not valid."
+        data = response.data
+        error = TripError.invalid(data if isinstance(data, dict) else {"errors": data})
     else:
         codes = exc.get_codes() if isinstance(exc, APIException) else None
         detail = response.data.get("detail", "") if isinstance(response.data, dict) else ""
-        details = {}
-        code, message = codes if isinstance(codes, str) else "error", str(detail)
-    response.data = {"error": {"code": code, "message": message, "details": details}}
+        code = codes if isinstance(codes, str) else "error"
+        error = TripError(response.status_code, code, str(detail))
+    response.data = {
+        "error": {"code": error.code, "message": error.message, "details": error.details}
+    }
     return response
 
 
-def _location_error(exc: TripLocationError) -> Response:
+def _location_error(exc: TripLocationError) -> TripError:
     message = str(exc.error)
     if isinstance(exc.error, InvalidLocation):
-        return error_response(
-            400, "validation_error", "The request is not valid.", {exc.field: [message]}
-        )
+        return TripError.invalid({exc.field: [message]})
     code = LOCATION_CODES.get(type(exc.error), "location_not_usable")
-    return error_response(422, code, message, {"field": exc.field})
+    return TripError(422, code, message, {"field": exc.field})

@@ -7,6 +7,9 @@ services:
     build:
       target: dev
     command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+    # The image's app user by default. CI sets the uid that owns the
+    # mounted checkout, so tools can write to it.
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
     environment:
       DJANGO_DEBUG: "true"
     volumes:

@@ -1,9 +1,13 @@
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import connection
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
+from django.urls import reverse
 from django.utils.csp import CSP
 from django.utils.decorators import method_decorator
+from django.utils.http import urlencode
 from django.views import View
 from django.views.decorators.csp import csp_override
 from drf_spectacular.utils import OpenApiExample, OpenApiResponse, extend_schema
@@ -17,6 +21,7 @@ from routing.serializers import (
     HealthSerializer,
     RoutePlanRequestSerializer,
     RoutePlanResponseSerializer,
+    plain_decimal,
     trip_response,
 )
 from routing.services import plan_trip
@@ -45,7 +50,7 @@ FORM_FIELDS = ("start", "finish", "start_fuel_gallons", "max_detour_miles")
 
 
 def planned(request: HttpRequest, params: dict) -> dict:
-    """The response for a valid request: the trip planned.
+    """The response for a valid request: the trip planned, with its map link.
 
     Both views use it; plan_trip's failures are raised for each to report.
     """
@@ -56,7 +61,19 @@ def planned(request: HttpRequest, params: dict) -> dict:
         max_detour_miles=params["max_detour_miles"],
     )
     data = trip_response(trip, params["start"], params["finish"])
+    data["map_url"] = map_url(request, params)
     return RoutePlanResponseSerializer(data).data
+
+
+def map_url(request: HttpRequest, params: dict) -> str:
+    """The map page for the same request, as an absolute URL."""
+    query = urlencode(
+        {
+            name: plain_decimal(value) if isinstance(value, Decimal) else value
+            for name, value in ((name, params[name]) for name in FORM_FIELDS)
+        }
+    )
+    return request.build_absolute_uri(f"{reverse('route-map')}?{query}")
 
 
 def error(description: str) -> OpenApiResponse:

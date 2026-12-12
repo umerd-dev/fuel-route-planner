@@ -156,6 +156,9 @@ class RoutePlanResponseSerializer(serializers.Serializer):
         help_text="A GeoJSON FeatureCollection: the route (simplified to about 100 m), "
         "the start, the finish and the fuel stops."
     )
+    map_url = serializers.URLField(
+        help_text="This plan on a Leaflet map: the same request as a GET of /api/v1/route/map/."
+    )
     meta = MetaSerializer()
 
 
@@ -174,7 +177,7 @@ def trip_response(trip: Trip, start: str, finish: str) -> dict:
             "lng": stop.station.point.lng,
             "mile_marker": float(stop.purchase.candidate.mile),
             "off_route_miles": round(stop.station.off_route_miles, 2),
-            "price_per_gallon": _plain(stop.station.price),
+            "price_per_gallon": plain_decimal(stop.station.price),
             "fuel_on_arrival_gallons": stop.purchase.fuel_on_arrival,
             "gallons": stop.purchase.gallons,
             "cost": stop.purchase.cost,
@@ -215,7 +218,7 @@ def _assumptions(trip: Trip) -> list[str]:
         f"The tank starts empty: the first stop is the cheapest station within "
         f"{config['ORIGIN_SNAP_MILES']} miles of the start."
         if start_fuel == 0
-        else f"The tank starts with {_plain(start_fuel)} gallons."
+        else f"The tank starts with {plain_decimal(start_fuel)} gallons."
     )
     return [
         f"{config['RANGE_MILES']}-mile range at {config['MPG']} mpg "
@@ -244,7 +247,7 @@ def _fixed(value: Decimal, places: int) -> str:
     return str(value.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP))
 
 
-def _plain(value: Decimal) -> str:
+def plain_decimal(value: Decimal) -> str:
     """A decimal without trailing zeros, never in exponent form."""
     return f"{value.normalize():f}"
 
@@ -279,7 +282,7 @@ def _geojson(trip: Trip) -> dict:
                 "sequence": sequence,
                 "name": stop.station.name,
                 "mile_marker": float(stop.purchase.candidate.mile),
-                "price_per_gallon": _plain(stop.station.price),
+                "price_per_gallon": plain_decimal(stop.station.price),
                 "gallons": _fixed(stop.purchase.gallons, 3),
                 "cost": _fixed(stop.purchase.cost, 2),
             },

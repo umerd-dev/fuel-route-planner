@@ -3,7 +3,15 @@ import pytest
 import respx
 from rest_framework.test import APIClient
 
-from tests.routing.fixtures import ORS, ORS_GEOCODE, ORS_ROUTE_URL, ORS_SEARCH_URL, OSRM, recorded
+from tests.routing.fixtures import (
+    ORS,
+    ORS_GEOCODE,
+    ORS_ROUTE_URL,
+    ORS_SEARCH_URL,
+    OSRM,
+    OSRM_ROUTE_URL,
+    recorded,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -62,7 +70,7 @@ def ors_down():
     Returns the two respx routes, to count their calls.
     """
     ors = respx.post(ORS_ROUTE_URL).mock(return_value=httpx.Response(503))
-    osrm = respx.get(url__startswith=f"{OSRM}/route/v1/driving/").mock(
+    osrm = respx.get(url__startswith=OSRM_ROUTE_URL).mock(
         return_value=httpx.Response(200, json=recorded("routes", "osrm", "chicago_los_angeles"))
     )
     return ors, osrm

@@ -1,7 +1,6 @@
 import httpx
 import pytest
 import respx
-from django.core.cache import cache
 
 from routing.clients import GeocodeResult
 from routing.clients.http import build_http_client
@@ -15,13 +14,7 @@ from routing.locations import (
 from stations.geocoding import Point
 from tests.routing.fixtures import ORS_GEOCODE, ORS_SEARCH_URL, recorded
 
-
-@pytest.fixture(autouse=True)
-def memory_cache(settings):
-    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
-    cache.clear()
-    yield
-    cache.clear()
+pytestmark = pytest.mark.usefixtures("memory_cache")
 
 
 class FakeGeocoder:

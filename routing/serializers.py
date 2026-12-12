@@ -287,3 +287,18 @@ def _geojson(trip: Trip) -> dict:
         for sequence, stop in enumerate(trip.stops, start=1)
     ]
     return {"type": "FeatureCollection", "features": [route, *ends, *fuel]}
+
+
+class ErrorBodySerializer(serializers.Serializer):
+    code = serializers.CharField(help_text="Stable, for programs: e.g. location_not_found.")
+    message = serializers.CharField(help_text="For people.")
+    details = serializers.DictField(help_text="Per code: the field, or the gap's miles...")
+
+
+class ErrorSerializer(serializers.Serializer):
+    error = ErrorBodySerializer()
+
+
+class HealthSerializer(serializers.Serializer):
+    status = serializers.CharField()
+    stations = serializers.IntegerField(help_text="Active stations.")

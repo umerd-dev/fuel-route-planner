@@ -11,17 +11,21 @@ from django.utils.http import urlencode
 from django.views import View
 from django.views.decorators.csp import csp_override
 from drf_spectacular.utils import OpenApiExample, OpenApiResponse, extend_schema
+from rest_framework import serializers
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from routing.exceptions import TripError, error_response, trip_error
+from routing.locations import MAX_LENGTH
 from routing.serializers import (
+    LOCATION_HELP,
     ErrorSerializer,
     HealthSerializer,
     RoutePlanRequestSerializer,
     RoutePlanResponseSerializer,
     plain_decimal,
+    tank_gallons,
     trip_response,
 )
 from routing.services import plan_trip
@@ -46,7 +50,58 @@ MAP_CSP = {
     "form-action": [CSP.SELF],
     "frame-ancestors": [CSP.NONE],
 }
-FORM_FIELDS = ("start", "finish", "start_fuel_gallons", "max_detour_miles")
+# The request's fields, with their labels on the map page's form.
+FORM_FIELDS = {
+    "start": "Start",
+    "finish": "Finish",
+    "start_fuel_gallons": "Fuel at start",
+    "max_detour_miles": "Max detour",
+}
+# One click to a plan, for a first visit: all are Census places, so they
+# need no geocoding call.
+EXAMPLE_TRIPS = tuple(
+    (start, finish, urlencode({"start": start, "finish": finish}))
+    for start, finish in (
+        ("Chicago, IL", "Los Angeles, CA"),
+        ("New York, NY", "Miami, FL"),
+        ("Seattle, WA", "Boston, MA"),
+        ("Dallas, TX", "Houston, TX"),
+    )
+)
+PLACE_SOURCES = {
+    "coordinates": "coordinates",
+    "gazetteer": "Census place",
+    "geocoder": "geocoded address",
+}
+
+
+def form_limits() -> dict:
+    """The form's bounds, from the request serializer, so the two agree."""
+    fields = RoutePlanRequestSerializer().fields
+    planner = settings.FUEL_PLANNER
+    fuel, detour = fields["start_fuel_gallons"], fields["max_detour_miles"]
+    fuel_min = plain_decimal(fuel.min_value)
+    fuel_max = plain_decimal(tank_gallons())
+    detour_min = plain_decimal(detour.min_value)
+    detour_max = planner["MAX_DETOUR_MILES_LIMIT"]
+    return {
+        "place_length": MAX_LENGTH,
+        "place_help": LOCATION_HELP,
+        "fuel_min": fuel_min,
+        "fuel_max": fuel_max,
+        "fuel_step": step(fuel),
+        "fuel_hint": f"{fuel_min} (empty, the default) to {fuel_max}.",
+        "detour_min": detour_min,
+        "detour_max": detour_max,
+        "detour_step": step(detour),
+        "detour_default": planner["DEFAULT_MAX_DETOUR_MILES"],
+        "detour_hint": f"Off the route: {detour_min} to {detour_max}.",
+    }
+
+
+def step(field: serializers.DecimalField) -> str:
+    """The smallest change a decimal field takes: 0.01 for two places."""
+    return plain_decimal(Decimal(1).scaleb(-field.decimal_places))
 
 
 def planned(request: HttpRequest, params: dict) -> dict:
@@ -165,7 +220,9 @@ class RouteMapView(View):
         # The form keeps what was asked, so it can be corrected.
         page = {
             "form": {name: request.GET.get(name, "") for name in FORM_FIELDS},
-            "default_detour": settings.FUEL_PLANNER["DEFAULT_MAX_DETOUR_MILES"],
+            "labels": FORM_FIELDS,
+            "limits": form_limits(),
+            "examples": EXAMPLE_TRIPS,
         }
         if not any(name in request.GET for name in FORM_FIELDS):
             return render(request, "routing/base.html", page)
@@ -178,9 +235,22 @@ class RouteMapView(View):
             if (failure := trip_error(exc)) is None:
                 raise
             return failed(request, page, failure)
-        return render(request, "routing/map.html", page | {"plan": plan, "leaflet": LEAFLET})
+        sources = {end: PLACE_SOURCES[plan[end]["source"]] for end in ("start", "finish")}
+        page |= {"plan": plan, "sources": sources, "leaflet": LEAFLET}
+        return render(request, "routing/map.html", page)
 
 
 def failed(request: HttpRequest, page: dict, failure: TripError) -> HttpResponse:
-    page = page | {"error": failure}
+    """The error page, with each message also next to the field it is about."""
+    page = page | {
+        "error": failure,
+        "field_errors": failure.field_errors,
+        # Bad input is listed by the form's labels, not the API's field names.
+        "invalid_fields": [
+            (FORM_FIELDS.get(name, name), messages)
+            for name, messages in failure.field_errors.items()
+        ]
+        if failure.code == "validation_error"
+        else [],
+    }
     return render(request, "routing/map_error.html", page, status=failure.status)

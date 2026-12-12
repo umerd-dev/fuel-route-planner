@@ -120,8 +120,9 @@ def test_bad_input_is_shown_with_its_field(api):
 
     assert response.status_code == 400
     page = response.content.decode()
-    assert "<strong>finish</strong>" in page
-    assert "<strong>max_detour_miles</strong>" in page
+    # Listed by the form's labels, not the API's field names.
+    assert "<strong>Finish</strong>" in page
+    assert "<strong>Max detour</strong>" in page
     assert "<code>validation_error</code>" in page
 
 

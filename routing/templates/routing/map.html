@@ -13,6 +13,10 @@
 {% block panel %}
   <section class="summary">
     <h2>{{ plan.start.label }} &rarr; {{ plan.finish.label }}</h2>
+    <p class="note">
+      Start: {{ plan.start.label }} <span class="source">({{ sources.start }})</span><br>
+      Finish: {{ plan.finish.label }} <span class="source">({{ sources.finish }})</span>
+    </p>
     <dl>
       <dt>Distance</dt><dd>{{ plan.distance_miles|floatformat:1 }} mi</dd>
       <dt>Driving time</dt><dd>{{ plan.duration_hours|floatformat:1 }} h</dd>

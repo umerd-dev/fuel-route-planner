@@ -1,0 +1,10 @@
+<div class="field{% if errors %} invalid{% endif %}" id="field-{{ name }}">
+  <label for="{{ name }}">{{ label }}</label>
+  {% if unit %}<div class="unit">{% endif %}
+  <input id="{{ name }}" name="{{ name }}" value="{{ value }}" placeholder="{{ placeholder }}"
+         {% if unit %}type="number" min="{{ min }}" max="{{ max }}" step="{{ step }}"{% else %}maxlength="{{ limits.place_length }}" required autocomplete="off" spellcheck="false"{% endif %}
+         aria-describedby="{{ hint_id }}" {% if errors %}aria-invalid="true"{% endif %}>
+  {% if unit %}<span>{{ unit }}</span></div>{% endif %}
+  {% if hint %}<p class="hint" id="{{ hint_id }}">{{ hint }}</p>{% endif %}
+  {% for message in errors %}<p class="field-error">{{ message }}</p>{% endfor %}
+</div>

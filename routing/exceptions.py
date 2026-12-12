@@ -80,6 +80,15 @@ class TripError:
         """A request that is not valid; ``details`` has messages per field."""
         return cls(400, "validation_error", "The request is not valid.", details)
 
+    @property
+    def field_errors(self) -> dict[str, list[str]]:
+        """Messages per request field, for a form to show next to each field."""
+        if self.code == "validation_error":
+            return {name: [str(m) for m in messages] for name, messages in self.details.items()}
+        if "field" in self.details:  # a place that cannot be used
+            return {self.details["field"]: [self.message]}
+        return {}
+
 
 def error_response(
     status_code: int, code: str, message: str, details: dict | None = None

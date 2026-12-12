@@ -34,6 +34,10 @@ RESAMPLE_MILES = 0.5
 # About 100 m: well inside the corridor, and it shrinks a long route's line
 # from tens of thousands of points to a few thousand.
 SIMPLIFY_DEGREES = 0.001
+# PostGIS geography joins points by great-circle arcs, which bow away from a
+# straight lat/lng edge by about L^2 tan(lat) / 8R: 0.08 mile for a 50-mile
+# east-west edge at 47 N, but under 0.005 mile for 10 miles.
+MAX_EDGE_MILES = 10.0
 # Stations compared with the route at once in mile_markers. Each chunk makes
 # a few temporary arrays of chunk x route points; at 64 x 12,000 floats the
 # peak is about 25 MB.
@@ -149,16 +153,30 @@ def segments(line: RouteLine, max_miles: float) -> list[LineString]:
     ]
 
 
-def simplify(line: RouteLine, tolerance_degrees: float = SIMPLIFY_DEGREES) -> RouteLine:
+def simplify(
+    line: RouteLine,
+    tolerance_degrees: float = SIMPLIFY_DEGREES,
+    max_edge_miles: float = MAX_EDGE_MILES,
+) -> RouteLine:
     """Drop points within ``tolerance_degrees`` of the line through the rest
     (Douglas-Peucker). Each kept point keeps its original mileage, so the
     result can be cut into segments by true route miles.
+
+    Points are then added along any edge longer than ``max_edge_miles``, so
+    the line PostGIS sees (great-circle arcs) stays on the simplified one.
     """
+    if not max_edge_miles > 0:
+        raise ValueError("max_edge_miles must be positive")
     # Each point's mileage rides along as its Z value: Douglas-Peucker works
     # in 2D and keeps the Z of every point it keeps.
     shape = linestring(line.lat, line.lng, line.miles)
     kept = np.asarray(shape.simplify(tolerance_degrees, preserve_topology=False).coords)
-    return RouteLine(kept[:, 1], kept[:, 0], kept[:, 2])
+    lat, lng, miles = kept[:, 1], kept[:, 0], kept[:, 2]
+    if np.diff(miles).max() <= max_edge_miles:
+        return RouteLine(lat, lng, miles)
+    marks = np.arange(max_edge_miles, line.length_miles, max_edge_miles)
+    dense = np.union1d(miles, marks[marks < line.length_miles])
+    return RouteLine(np.interp(dense, miles, lat), np.interp(dense, miles, lng), dense)
 
 
 def mile_markers(line: RouteLine, stations: Iterable[Point]) -> np.ndarray:

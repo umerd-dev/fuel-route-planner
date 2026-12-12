@@ -182,7 +182,7 @@ def test_segments_need_a_positive_length():
 def test_simplify_keeps_the_shape_with_far_fewer_points():
     line, _ = ors_line("seattle_boston")
 
-    simple = simplify(line, tolerance_degrees=0.001)
+    simple = simplify(line, tolerance_degrees=0.001, max_edge_miles=np.inf)
 
     assert len(simple.miles) < len(line.miles) / 5
     assert (simple.lat[0], simple.lng[0], simple.miles[0]) == (line.lat[0], line.lng[0], 0.0)
@@ -202,10 +202,27 @@ def test_simplify_keeps_the_shape_with_far_fewer_points():
 
 
 def test_a_straight_line_simplifies_to_its_ends():
-    simple = simplify(meridian(points=50))
+    simple = simplify(meridian(points=50), max_edge_miles=np.inf)
 
     assert len(simple.miles) == 2
     assert simple.miles[-1] == pytest.approx(10 * MILES_PER_DEGREE_LAT, abs=0.1)
+
+
+def test_long_simplified_edges_get_points_every_max_edge_miles():
+    line = meridian(points=50)  # 691 miles, straight
+
+    simple = simplify(line)  # 10-mile edges by default
+
+    assert len(simple.miles) == 71  # both ends, and every 10 miles from 10 to 690
+    assert np.diff(simple.miles).max() <= 10
+    assert (simple.lng == -100).all()
+    assert simple.lat[[0, -1]].tolist() == [30, 40]
+    assert simple.miles[-1] == line.length_miles
+
+
+def test_simplify_needs_a_positive_edge_length():
+    with pytest.raises(ValueError, match="max_edge_miles"):
+        simplify(meridian(), max_edge_miles=0)
 
 
 # --- Mile markers ----------------------------------------------------------------

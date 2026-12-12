@@ -124,6 +124,18 @@ def test_stations_carry_their_details_ordered_by_opis_id(make_station):
     assert first.point == Point(32, pytest.approx(east_of_route(32, 2)))
 
 
+def test_a_station_on_a_long_east_west_route_is_on_it(make_station):
+    # Along the 47th parallel for 340 miles: a straight line in lat/lng,
+    # which PostGIS would draw as great-circle arcs bowing north between
+    # far-apart points (0.08 mile for a 50-mile edge).
+    line = RouteLine.from_points([Point(47, -104), Point(47, -96)])
+    make_station(1, -99.9, 47)  # on the parallel, between the ends
+
+    (station,) = found(line)
+
+    assert station.off_route_miles < 0.01
+
+
 def test_the_radius_may_be_a_decimal(make_station):
     make_station(1, east_of_route(35, 4.9), 35)
 

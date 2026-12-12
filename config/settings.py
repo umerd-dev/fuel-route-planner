@@ -118,6 +118,7 @@ SPECTACULAR_SETTINGS = {
     "TITLE": "Fuel Route Planner API",
     "DESCRIPTION": "Cheapest fuel stops along a US driving route.",
     "VERSION": "1.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,
 }
 
 # --- Logging ----------------------------------------------------------------

@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from routing.clients.base import METERS_PER_MILE, parse_line
+from routing.geometry import RouteLine
 from scripts.record_route_fixtures import ROUTES
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
@@ -20,3 +22,10 @@ def recorded(*parts: str) -> dict:
     """A recorded response body, e.g. recorded("routes", "ors", "dallas_houston")."""
     path = FIXTURES.joinpath(*parts[:-1], f"{parts[-1]}.json")
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def ors_line(name: str) -> tuple[RouteLine, float]:
+    """A recorded ORS route as a RouteLine, with the provider's length in miles."""
+    feature = recorded("routes", "ors", name)["features"][0]
+    distance = feature["properties"]["summary"]["distance"] / METERS_PER_MILE
+    return RouteLine.from_points(parse_line(feature["geometry"]["coordinates"])), distance

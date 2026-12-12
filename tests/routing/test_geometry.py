@@ -4,7 +4,6 @@ from django.contrib.gis.geos import Point as GeosPoint
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from routing.clients.base import METERS_PER_MILE, parse_line
 from routing.geometry import (
     STATION_CHUNK,
     RouteLine,
@@ -16,19 +15,13 @@ from routing.geometry import (
     step_miles,
 )
 from stations.geocoding import Point
-from tests.routing.fixtures import recorded
+from tests.routing.fixtures import ors_line
 
 MILES_PER_DEGREE_LAT = 69.09  # on the 3,958.8-mile sphere
 # A cut that falls inside a stretch is interpolated in lat/lng, which is not
 # exactly proportional to great-circle miles: a piece of a long diagonal
 # stretch can be a fraction of a percent off.
 LENGTH_SLACK = 1.01
-
-
-def ors_line(name):
-    feature = recorded("routes", "ors", name)["features"][0]
-    distance = feature["properties"]["summary"]["distance"] / METERS_PER_MILE
-    return RouteLine.from_points(parse_line(feature["geometry"]["coordinates"])), distance
 
 
 def meridian(lat_from=30.0, lat_to=40.0, lng=-100.0, points=101):

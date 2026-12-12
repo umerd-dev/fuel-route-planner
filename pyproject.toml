@@ -26,9 +26,10 @@ python_files = ["test_*.py"]
 # No test may reach the internet: routing calls replay recorded fixtures
 # (respx). Only PostGIS is reachable: the "db" host in compose, localhost
 # when Postgres runs on the host.
-addopts = "-ra --strict-markers --disable-socket --allow-hosts=db,localhost,127.0.0.1,::1"
+# Timing tests depend on the machine: run them with `pytest -m slow`.
+addopts = "-ra --strict-markers --disable-socket --allow-hosts=db,localhost,127.0.0.1,::1 -m 'not slow'"
 markers = [
-    "slow: performance tests (deselect with '-m \"not slow\"')",
+    "slow: timing tests, left out by default (run with -m slow)",
 ]
 
 [tool.coverage.run]

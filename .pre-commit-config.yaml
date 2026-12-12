@@ -1,0 +1,44 @@
+# Checks run before each commit, once set up with: pre-commit install
+# Run them on every file with: pre-commit run --all-files
+# CI runs the same hooks. Revisions are pinned to commits; update them
+# with: pre-commit autoupdate --freeze
+#
+# Data files (the station dataset, reference data, recorded provider
+# answers, the brief's CSV) are kept byte for byte and not reformatted.
+exclude: ^(stations/data|routing/data|tests/fixtures|task)/
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=1500, --enforce-all]
+
+  # Keep this version the same as ruff in requirements-dev.txt, which CI
+  # runs from the image.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 38633d9dcfcefeec97cfd6ca7d3466f08dd696d4 # frozen: v0.17.7
+    hooks:
+      - id: ruff-check
+      - id: ruff-format
+
+  # Private keys and anything that looks like a secret. Known non-secrets
+  # (dev defaults, test keys, SRI hashes) are listed in .secrets.baseline;
+  # rebuild it after reviewing a new finding with:
+  #   detect-secrets scan --exclude-files '^(stations/data|routing/data|tests/fixtures|task)/' \
+  #     --exclude-lines '^\s*rev: "?[0-9a-f]{40}"? # frozen: v' > .secrets.baseline
+  # The hooks' pinned commit hashes (the rev lines above) are not secrets;
+  # detect-secrets reads YAML values quoted, hence the optional quotes.
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: 01886c8a910c64595c47f186ca1ffc0b77fa5458 # frozen: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: [--baseline, .secrets.baseline, --exclude-lines, '^\s*rev: "?[0-9a-f]{40}"? # frozen: v']

@@ -17,5 +17,7 @@ workers = int(os.environ.get("WEB_CONCURRENCY", "2"))
 timeout = 90
 keepalive = 5
 
-# Access log on stdout, in gunicorn's default format.
-accesslog = "-"
+# No access log: the app logs each request itself, as JSON with its query
+# string, the trip asked for and what the plan cost (config/middleware.py).
+# gunicorn's own messages still go to stderr.
+accesslog = None

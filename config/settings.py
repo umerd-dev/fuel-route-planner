@@ -40,6 +40,8 @@ if env.bool("DJANGO_BEHIND_TLS_PROXY", default=False):
 # send HSTS. HSTS is remembered by browsers, so its lifetime starts short.
 if env.bool("DJANGO_HTTPS_ONLY", default=False):
     SECURE_SSL_REDIRECT = True
+    # The container healthcheck calls the app directly over HTTP.
+    SECURE_REDIRECT_EXEMPT = [r"^api/v1/health/$"]
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_HSTS_SECONDS = env.int("DJANGO_HSTS_SECONDS", default=3600)

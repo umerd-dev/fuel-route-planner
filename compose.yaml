@@ -40,6 +40,16 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:8000:8000"
+    # Healthy once the app answers /api/v1/health/ (database, PostGIS and
+    # stations loaded). Start-up applies migrations and loads the stations
+    # first, hence the start period.
+    healthcheck:
+      test: ["CMD", "python", "scripts/healthcheck.py"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+      start_interval: 2s
 
 volumes:
   pgdata:

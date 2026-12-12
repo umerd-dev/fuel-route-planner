@@ -17,10 +17,9 @@ from django.utils.html import escape
 from routing.exceptions import trip_error
 from routing.serializers import LOCATION_HELP
 from routing.views import LEAFLET
-from tests.api.helpers import CHICAGO_LA, plan
+from tests.api.helpers import CHICAGO_LA, MAP_URL, plan
 from tests.routing.fixtures import ORS_ROUTE_URL, ORS_SEARCH_URL, OSRM_ROUTE_URL
 
-MAP_URL = "/api/v1/route/map/"
 XSS = "</script><script>alert(1)</script>"
 
 pytestmark = pytest.mark.usefixtures("station_dataset", "db")

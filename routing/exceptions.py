@@ -8,6 +8,7 @@ failures for any view, so the HTML map page reports them the same way.
 """
 
 import logging
+import math
 from dataclasses import dataclass, field
 
 from django.core.exceptions import PermissionDenied
@@ -80,6 +81,13 @@ class TripError:
         """A request that is not valid; ``details`` has messages per field."""
         return cls(400, "validation_error", "The request is not valid.", details)
 
+    @classmethod
+    def throttled(cls, wait: float | None) -> TripError:
+        """Too many plans from one address; ``wait`` seconds until the next."""
+        seconds = math.ceil(wait) if wait is not None else None
+        message = str(exceptions.Throttled(seconds).detail)
+        return cls(429, "throttled", message, {"retry_after_seconds": seconds})
+
     @property
     def field_errors(self) -> dict[str, list[str]]:
         """Messages per request field, for a form to show next to each field."""
@@ -141,6 +149,8 @@ def api_exception_handler(exc: Exception, context: dict) -> Response:
     if isinstance(exc, ValidationError):
         data = response.data
         error = TripError.invalid(data if isinstance(data, dict) else {"errors": data})
+    elif isinstance(exc, exceptions.Throttled):
+        error = TripError.throttled(exc.wait)
     else:
         codes = exc.get_codes() if isinstance(exc, APIException) else None
         detail = response.data.get("detail", "") if isinstance(response.data, dict) else ""

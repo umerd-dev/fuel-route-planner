@@ -3,6 +3,8 @@ from decimal import Decimal
 from django.conf import settings
 
 ROUTE_URL = "/api/v1/route/"
+MAP_URL = "/api/v1/route/map/"
+HEALTH_URL = "/api/v1/health/"
 CHICAGO_LA = {"start": "Chicago, IL", "finish": "Los Angeles, CA"}
 MPG = settings.FUEL_PLANNER["MPG"]
 TANK_GALLONS = Decimal(settings.FUEL_PLANNER["RANGE_MILES"]) / MPG

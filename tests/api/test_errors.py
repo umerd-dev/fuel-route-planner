@@ -14,7 +14,7 @@ from django.http import Http404
 from routing.locations import LocationError
 from routing.services import TripLocationError
 from tests.api.helpers import CHICAGO_LA, ROUTE_URL, error_of, plan
-from tests.routing.fixtures import ORS_ROUTE_URL, ORS_SEARCH_URL, OSRM, recorded
+from tests.routing.fixtures import ORS_ROUTE_URL, ORS_SEARCH_URL, OSRM
 
 # --- Errors --------------------------------------------------------------------
 
@@ -65,12 +65,9 @@ def test_the_same_start_and_finish_is_a_validation_error(api):
         ("Springfield, ZZ", "location_not_found"),
     ],
 )
+@pytest.mark.usefixtures("no_geocoder_match")
 @respx.mock
 def test_a_place_outside_the_usa_or_unknown_is_unprocessable(api, start, code):
-    respx.get(ORS_SEARCH_URL).mock(
-        return_value=httpx.Response(200, json=recorded("geocoding", "ors", "no_match"))
-    )
-
     response = plan(api, start=start)
 
     assert response.status_code == 422

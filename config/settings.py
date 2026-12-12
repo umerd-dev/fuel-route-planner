@@ -111,6 +111,7 @@ STORAGES = {
 # --- Django REST Framework / OpenAPI ----------------------------------------
 REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "EXCEPTION_HANDLER": "routing.exceptions.api_exception_handler",
 }
 
 SPECTACULAR_SETTINGS = {

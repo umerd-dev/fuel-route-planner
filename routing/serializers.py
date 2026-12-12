@@ -116,6 +116,29 @@ class FuelStopSerializer(serializers.Serializer):
     cost = money_field(help_text="USD.")
 
 
+class TimingsSerializer(serializers.Serializer):
+    locations = serializers.FloatField(help_text="Resolving the start and finish.")
+    routing = serializers.FloatField(help_text="Getting the route (0 calls when cached).")
+    stations = serializers.FloatField(help_text="Finding the stations near the route (SQL).")
+    optimizer = serializers.FloatField(help_text="Mile markers and the fuel plan.")
+    total = serializers.FloatField()
+
+
+class MetaSerializer(serializers.Serializer):
+    routing_api_calls = serializers.IntegerField(
+        help_text="0 when the route was cached, 1 normally, 2 when the fallback answered."
+    )
+    geocoding_api_calls = serializers.IntegerField(
+        help_text="0 for lat,lng, gazetteer places and cached geocodes."
+    )
+    route_cache_hit = serializers.BooleanField()
+    stations_considered = serializers.IntegerField(
+        help_text="Stations within max_detour_miles of the route."
+    )
+    timings_ms = TimingsSerializer()
+    assumptions = serializers.ListField(child=serializers.CharField())
+
+
 class RoutePlanResponseSerializer(serializers.Serializer):
     start = PlaceSerializer()
     finish = PlaceSerializer()
@@ -133,6 +156,7 @@ class RoutePlanResponseSerializer(serializers.Serializer):
         help_text="A GeoJSON FeatureCollection: the route (simplified to about 100 m), "
         "the start, the finish and the fuel stops."
     )
+    meta = MetaSerializer()
 
 
 def trip_response(trip: Trip, start: str, finish: str) -> dict:
@@ -173,7 +197,36 @@ def trip_response(trip: Trip, start: str, finish: str) -> dict:
         "total_gallons": trip.fuel.total_gallons,
         "total_fuel_cost": trip.fuel.total_cost,
         "geojson": _geojson(trip),
+        "meta": {
+            "routing_api_calls": trip.meta.routing_api_calls,
+            "geocoding_api_calls": trip.meta.geocoding_api_calls,
+            "route_cache_hit": trip.meta.route_cache_hit,
+            "stations_considered": trip.meta.stations_considered,
+            "timings_ms": trip.meta.timings_ms,
+            "assumptions": _assumptions(trip),
+        },
     }
+
+
+def _assumptions(trip: Trip) -> list[str]:
+    config = settings.FUEL_PLANNER
+    start_fuel = trip.meta.start_fuel_gallons
+    tank = (
+        f"The tank starts empty: the first stop is the cheapest station within "
+        f"{config['ORIGIN_SNAP_MILES']} miles of the start."
+        if start_fuel == 0
+        else f"The tank starts with {_plain(start_fuel)} gallons."
+    )
+    return [
+        f"{config['RANGE_MILES']}-mile range at {config['MPG']} mpg "
+        f"({tank_gallons():g}-gallon tank).",
+        tank,
+        f"Stations within {trip.meta.max_detour_miles:g} miles of the route are considered; "
+        "the detour to reach them is not counted.",
+        "Prices are the retail diesel prices in the provided price file.",
+        "No more fuel is bought than the trip needs: with any stop, the truck "
+        "arrives at the finish with an empty tank.",
+    ]
 
 
 def _place(query: str, location: Location) -> dict:

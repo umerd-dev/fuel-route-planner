@@ -10,7 +10,8 @@ The views only translate HTTP; everything a trip needs happens here, so it
 can be used and tested without a request.
 """
 
-from dataclasses import dataclass, replace
+import time
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
 from django.conf import settings
@@ -68,6 +69,19 @@ class Stop:
 
 
 @dataclass(frozen=True)
+class TripMeta:
+    """What planning the trip cost: provider calls, and time per step."""
+
+    routing_api_calls: int
+    geocoding_api_calls: int
+    route_cache_hit: bool
+    stations_considered: int
+    start_fuel_gallons: Decimal
+    max_detour_miles: float
+    timings_ms: dict[str, float]
+
+
+@dataclass(frozen=True)
 class Trip:
     start: Location
     finish: Location
@@ -75,7 +89,27 @@ class Trip:
     line: RouteLine  # the route as measured here: its length is the trip's
     stops: tuple[Stop, ...]
     fuel: FuelPlan
-    stations_considered: int
+    meta: TripMeta
+
+
+@dataclass
+class Stopwatch:
+    """Milliseconds per step, and in total."""
+
+    laps: dict[str, float] = field(default_factory=dict)
+    started: float = field(default_factory=time.perf_counter)
+    last: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.last = self.started
+
+    def lap(self, name: str) -> None:
+        now = time.perf_counter()
+        self.laps[name] = round((now - self.last) * 1000, 1)
+        self.last = now
+
+    def timings(self) -> dict[str, float]:
+        return {**self.laps, "total": round((time.perf_counter() - self.started) * 1000, 1)}
 
 
 def plan_trip(
@@ -96,6 +130,7 @@ def plan_trip(
     NoRouteFound, ProviderError (ProviderTimeout) or optimizer.NoFeasiblePlan.
     """
     config = settings.FUEL_PLANNER
+    clock = Stopwatch()
     if max_detour_miles is None:
         max_detour_miles = config["DEFAULT_MAX_DETOUR_MILES"]
     if geocoder is None:
@@ -104,10 +139,13 @@ def plan_trip(
     destination = _resolve("finish", finish, geocoder)
     if origin.point == destination.point:
         raise TripLocationError("finish", InvalidLocation("start and finish are the same place"))
+    clock.lap("locations")
 
-    route, line, _ = cached_route(routing or routing_client(), origin.point, destination.point)
+    route, line, routed = cached_route(routing or routing_client(), origin.point, destination.point)
+    clock.lap("routing")
 
     stations = (repository or PostgisStationRepository()).find_near_route(line, max_detour_miles)
+    clock.lap("stations")
     miles = mile_markers(resample(line), [station.point for station in stations])
     candidates = [
         Candidate(station.opis_id, float(mile), station.price)
@@ -124,7 +162,18 @@ def plan_trip(
 
     by_id = {station.opis_id: station for station in stations}
     stops = tuple(Stop(by_id[purchase.candidate.opis_id], purchase) for purchase in fuel.purchases)
-    return Trip(origin, destination, route, line, stops, fuel, len(stations))
+    clock.lap("optimizer")  # mile markers included
+
+    meta = TripMeta(
+        routing_api_calls=(2 if route.fallback else 1) if routed else 0,
+        geocoding_api_calls=origin.api_call + destination.api_call,
+        route_cache_hit=not routed,
+        stations_considered=len(stations),
+        start_fuel_gallons=Decimal(start_fuel_gallons),
+        max_detour_miles=float(max_detour_miles),
+        timings_ms=clock.timings(),
+    )
+    return Trip(origin, destination, route, line, stops, fuel, meta)
 
 
 def _resolve(field: str, text: str, geocoder: GeocodingClient | None) -> Location:

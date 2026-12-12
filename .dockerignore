@@ -16,3 +16,6 @@ staticfiles
 plan
 prs
 task
+
+# Coverage table CI writes for its summary page
+coverage.md

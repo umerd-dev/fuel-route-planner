@@ -37,5 +37,7 @@ source = ["config", "stations", "routing"]
 omit = ["**/migrations/*", "config/asgi.py", "config/wsgi.py"]
 
 [tool.coverage.report]
+# Checked by pytest --cov on the full suite, as CI runs it.
+fail_under = 95
 show_missing = true
 skip_covered = true

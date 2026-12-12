@@ -1,0 +1,134 @@
+"""Plan a trip: from two place names to the cheapest fuel stops.
+
+    resolve start and finish   0-2 geocoding calls (gazetteer and cache first)
+    route                      1 routing call
+    stations near the route    1 SQL query (stations.repository)
+    mile markers               numpy (routing.geometry)
+    fuel plan                  pure Python (routing.optimizer)
+
+The views only translate HTTP; everything a trip needs happens here, so it
+can be used and tested without a request.
+"""
+
+from dataclasses import dataclass
+from decimal import Decimal
+
+from django.conf import settings
+
+from routing.clients import geocoding_client, routing_client
+from routing.clients.base import (
+    GeocodingClient,
+    NoRouteFound,
+    ProviderError,
+    ProviderTimeout,
+    Route,
+    RoutingClient,
+)
+from routing.geometry import RouteLine, mile_markers, resample
+from routing.locations import InvalidLocation, Location, LocationError, resolve
+from routing.optimizer import Candidate, FuelPlan, Purchase, plan_fuel
+from stations.repository import NearbyStation, PostgisStationRepository, StationRepository
+
+
+class TripLocationError(Exception):
+    """A location the trip cannot use; ``field`` says which ("start" or "finish")."""
+
+    def __init__(self, field: str, error: LocationError) -> None:
+        self.field = field
+        self.error = error
+        super().__init__(f"{field}: {error}")
+
+
+class GeocodingFailed(Exception):
+    """The geocoder failed, so a free-text place could not be resolved.
+
+    Kept apart from ProviderError so a geocoding failure is not reported as
+    a routing one.
+    """
+
+
+class GeocodingTimeout(GeocodingFailed):
+    """The geocoder did not answer in time."""
+
+
+@dataclass(frozen=True)
+class Stop:
+    """A fuel purchase and the station it is made at."""
+
+    station: NearbyStation
+    purchase: Purchase
+
+
+@dataclass(frozen=True)
+class Trip:
+    start: Location
+    finish: Location
+    route: Route
+    line: RouteLine  # the route as measured here: its length is the trip's
+    stops: tuple[Stop, ...]
+    fuel: FuelPlan
+    stations_considered: int
+
+
+def plan_trip(
+    start: str,
+    finish: str,
+    *,
+    start_fuel_gallons: Decimal | int = 0,
+    max_detour_miles: float | None = None,
+    routing: RoutingClient | None = None,
+    geocoder: GeocodingClient | None = None,
+    repository: StationRepository | None = None,
+) -> Trip:
+    """The cheapest fuel stops for a drive from ``start`` to ``finish``.
+
+    The providers and the repository default to the configured ones (no
+    geocoder without ORS_API_KEY: only "City, ST" and "lat,lng" resolve).
+    Raises TripLocationError, GeocodingFailed (GeocodingTimeout),
+    NoRouteFound, ProviderError (ProviderTimeout) or optimizer.NoFeasiblePlan.
+    """
+    config = settings.FUEL_PLANNER
+    if max_detour_miles is None:
+        max_detour_miles = config["DEFAULT_MAX_DETOUR_MILES"]
+    if geocoder is None:
+        geocoder = geocoding_client()
+    origin = _resolve("start", start, geocoder)
+    destination = _resolve("finish", finish, geocoder)
+    if origin.point == destination.point:
+        raise TripLocationError("finish", InvalidLocation("start and finish are the same place"))
+
+    route = (routing or routing_client()).route(origin.point, destination.point)
+    try:
+        line = RouteLine.from_points(route.coordinates)
+    except ValueError as exc:  # every point the same: nothing to drive
+        raise NoRouteFound("the route has no length") from exc
+
+    stations = (repository or PostgisStationRepository()).find_near_route(line, max_detour_miles)
+    miles = mile_markers(resample(line), [station.point for station in stations])
+    candidates = [
+        Candidate(station.opis_id, float(mile), station.price)
+        for station, mile in zip(stations, miles, strict=True)
+    ]
+    fuel = plan_fuel(
+        candidates,
+        line.length_miles,
+        range_miles=config["RANGE_MILES"],
+        mpg=config["MPG"],
+        start_fuel_gallons=start_fuel_gallons,
+        origin_snap_miles=config["ORIGIN_SNAP_MILES"],
+    )
+
+    by_id = {station.opis_id: station for station in stations}
+    stops = tuple(Stop(by_id[purchase.candidate.opis_id], purchase) for purchase in fuel.purchases)
+    return Trip(origin, destination, route, line, stops, fuel, len(stations))
+
+
+def _resolve(field: str, text: str, geocoder: GeocodingClient | None) -> Location:
+    try:
+        return resolve(text, geocoder)
+    except LocationError as exc:
+        raise TripLocationError(field, exc) from exc
+    except ProviderTimeout as exc:
+        raise GeocodingTimeout(str(exc)) from exc
+    except ProviderError as exc:
+        raise GeocodingFailed(str(exc)) from exc

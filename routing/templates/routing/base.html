@@ -11,15 +11,23 @@
 <body>
   <aside class="panel">
     <h1>Fuel route planner</h1>
+    <p class="intro">The cheapest fuel stops for a truck driving between two places in the USA.</p>
     <form class="plan-form" method="get" action="{% url 'route-map' %}">
-      <label>Start <input name="start" value="{{ form.start }}" maxlength="200" required placeholder="Chicago, IL"></label>
-      <label>Finish <input name="finish" value="{{ form.finish }}" maxlength="200" required placeholder="Los Angeles, CA"></label>
+      {% include "routing/field.html" with name="start" label=labels.start value=form.start errors=field_errors.start placeholder="e.g. Chicago, IL" hint_id="place-hint" %}
+      {% include "routing/field.html" with name="finish" label=labels.finish value=form.finish errors=field_errors.finish placeholder="e.g. Los Angeles, CA" hint_id="place-hint" %}
+      <p class="hint" id="place-hint">{{ limits.place_help }}</p>
       <div class="plan-form-row">
-        <label>Fuel at start (gal) <input name="start_fuel_gallons" value="{{ form.start_fuel_gallons }}" inputmode="decimal" placeholder="0"></label>
-        <label>Max detour (mi) <input name="max_detour_miles" value="{{ form.max_detour_miles }}" inputmode="decimal" placeholder="{{ default_detour }}"></label>
+        {% include "routing/field.html" with name="start_fuel_gallons" label=labels.start_fuel_gallons value=form.start_fuel_gallons errors=field_errors.start_fuel_gallons placeholder=limits.fuel_min unit="gal" min=limits.fuel_min max=limits.fuel_max step=limits.fuel_step hint_id="fuel-hint" hint=limits.fuel_hint %}
+        {% include "routing/field.html" with name="max_detour_miles" label=labels.max_detour_miles value=form.max_detour_miles errors=field_errors.max_detour_miles placeholder=limits.detour_default unit="mi" min=limits.detour_min max=limits.detour_max step=limits.detour_step hint_id="detour-hint" hint=limits.detour_hint %}
       </div>
-      <button type="submit">Plan</button>
+      <button type="submit">Plan the trip</button>
     </form>
+    <nav class="examples" aria-label="Example trips">
+      <span>Try:</span>
+      {% for start, finish, query in examples %}
+        <a href="{% url 'route-map' %}?{{ query }}">{{ start }} &rarr; {{ finish }}</a>
+      {% endfor %}
+    </nav>
     {% block panel %}{% endblock %}
   </aside>
   {% block main %}<main class="map map-empty"></main>{% endblock %}

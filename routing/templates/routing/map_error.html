@@ -6,10 +6,10 @@
   <section class="error" role="alert">
     <h2>No fuel plan</h2>
     <p>{{ error.message }}</p>
-    {% if error.code == "validation_error" %}
+    {% if invalid_fields %}
       <ul>
-        {% for field, messages in error.details.items %}
-          <li><strong>{{ field }}</strong>: {{ messages|join:" " }}</li>
+        {% for label, messages in invalid_fields %}
+          <li><strong>{{ label }}</strong>: {{ messages|join:" " }}</li>
         {% endfor %}
       </ul>
     {% endif %}

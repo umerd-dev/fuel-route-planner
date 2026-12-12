@@ -34,16 +34,24 @@ body {
   font-size: 16px;
 }
 
+.intro {
+  margin: 0 0 12px;
+  color: #4b5563;
+}
+
+.field {
+  margin-bottom: 10px;
+}
+
 .plan-form label {
   display: block;
-  margin-bottom: 8px;
+  margin-bottom: 2px;
   font-weight: 600;
 }
 
 .plan-form input {
   display: block;
   width: 100%;
-  margin-top: 2px;
   padding: 6px 8px;
   border: 1px solid #d1d5db;
   border-radius: 4px;
@@ -55,8 +63,65 @@ body {
   gap: 8px;
 }
 
-.plan-form-row label {
+.plan-form-row .field {
   flex: 1;
+  min-width: 0;
+}
+
+.unit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.unit input {
+  flex: 1;
+  min-width: 0;
+}
+
+.unit span {
+  color: #6b7280;
+}
+
+.hint {
+  margin: 4px 0 0;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+#place-hint {
+  margin-bottom: 10px;
+}
+
+.invalid input {
+  border-color: #dc2626;
+  background: #fef2f2;
+}
+
+.field-error {
+  margin: 4px 0 0;
+  color: #b91c1c;
+  font-size: 12px;
+}
+
+.examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 12px 0 0;
+  font-size: 12px;
+}
+
+.examples span {
+  color: #6b7280;
+}
+
+.examples a {
+  color: #2563eb;
+}
+
+.source {
+  color: #9ca3af;
 }
 
 .plan-form button {

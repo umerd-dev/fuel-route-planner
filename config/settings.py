@@ -29,6 +29,21 @@ if not DEBUG and (SECRET_KEY in {DEV_SECRET_KEY, "change-me"} or len(SECRET_KEY)
 
 ALLOWED_HOSTS = env.list("DJANGO_ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
 
+# --- HTTPS (deployment) -----------------------------------------------------
+# Off by default: the production-like stack serves plain HTTP on localhost.
+# Behind a proxy that terminates TLS (a load balancer, a PaaS router), trust
+# its X-Forwarded-Proto header, so request.is_secure() and absolute URLs
+# (map_url) use https. Only set this when that proxy always sets the header.
+if env.bool("DJANGO_BEHIND_TLS_PROXY", default=False):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+# Served over HTTPS only: redirect HTTP, keep cookies off plain HTTP and
+# send HSTS. HSTS is remembered by browsers, so its lifetime starts short.
+if env.bool("DJANGO_HTTPS_ONLY", default=False):
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = env.int("DJANGO_HSTS_SECONDS", default=3600)
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",

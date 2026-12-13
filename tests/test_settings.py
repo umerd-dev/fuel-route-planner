@@ -8,7 +8,6 @@ own.
 
 import importlib.util
 import os
-import re
 import secrets
 import subprocess
 import sys
@@ -20,9 +19,6 @@ import config.settings
 SETTINGS_FILE = config.settings.__file__
 SECRET = secrets.token_urlsafe(50)
 HTTPS_VARIABLES = ("DJANGO_BEHIND_TLS_PROXY", "DJANGO_HTTPS_ONLY", "DJANGO_HSTS_SECONDS")
-# HSTS for subdomains and the browsers' preload list are for the domain's
-# owner to decide: both reach beyond this app and are hard to undo.
-OWNER_DECISIONS = {"security.W005", "security.W021"}
 
 
 @pytest.fixture
@@ -63,6 +59,9 @@ def test_https_only_redirects_and_secures_cookies(load):
     assert settings.SECURE_SSL_REDIRECT
     assert settings.SESSION_COOKIE_SECURE and settings.CSRF_COOKIE_SECURE
     assert settings.SECURE_HSTS_SECONDS == 600
+    # Subdomains and preloading are the domain owner's call: left off.
+    assert not hasattr(settings, "SECURE_HSTS_INCLUDE_SUBDOMAINS")
+    assert not hasattr(settings, "SECURE_HSTS_PRELOAD")
     # The container healthcheck calls the app over plain HTTP.
     assert settings.SECURE_REDIRECT_EXEMPT == [r"^api/v1/health/$"]
 
@@ -83,8 +82,7 @@ def test_an_https_deployment_passes_djangos_deploy_checks():
     )
 
     assert result.returncode == 0, result.stderr
-    warnings = set(re.findall(r"\((security\.\w+)\)", result.stdout + result.stderr))
-    assert warnings <= OWNER_DECISIONS
+    assert "no issues" in result.stdout, result.stdout
 
 
 def test_the_cache_has_room_for_every_clients_plan_counts(load):

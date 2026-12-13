@@ -45,6 +45,10 @@ if env.bool("DJANGO_HTTPS_ONLY", default=False):
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_HSTS_SECONDS = env.int("DJANGO_HSTS_SECONDS", default=3600)
+    # HSTS for subdomains and the browsers' preload list are for the
+    # domain's owner to decide: both reach beyond this app and are hard to
+    # undo. They stay off, so their deploy-check warnings are silenced.
+    SILENCED_SYSTEM_CHECKS = ["security.W005", "security.W021"]
 
 INSTALLED_APPS = [
     "django.contrib.admin",

@@ -15,6 +15,7 @@ staticfiles
 # Not needed inside the image
 docs
 plan
+postman
 prs
 task
 

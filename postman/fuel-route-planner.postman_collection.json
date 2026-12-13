@@ -1,0 +1,481 @@
+{
+  "info": {
+    "name": "Fuel route planner",
+    "description": "Plans fuel stops for a truck (500-mile range, 10 mpg) between two US places.\n\nSelect the **local** environment, start the app with `docker compose up --build`, and run the collection. Every request has tests, and every plan is also checked against the brief's rules: stops in order, no stretch longer than the range, a total that is the sum of the stops, and one routing call (two if the fallback answered). On a fresh cache a run makes three routing calls.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Run after every request: checks each response against the API's contract.",
+          "var code = pm.response.code;",
+          "var contentType = pm.response.headers.get(\"Content-Type\") || \"\";",
+          "var isJson = contentType.indexOf(\"application/json\") === 0;",
+          "",
+          "if (code >= 400 && isJson) {",
+          "  pm.test(\"The error has the documented shape\", function () {",
+          "    var error = pm.response.json().error;",
+          "    pm.expect(error.code).to.be.a(\"string\");",
+          "    pm.expect(error.message).to.be.a(\"string\");",
+          "    pm.expect(error.details).to.be.an(\"object\");",
+          "  });",
+          "}",
+          "",
+          "var isPlan = pm.request.method === \"POST\" && /\\/api\\/v1\\/route\\/$/.test(pm.request.url.getPath());",
+          "if (code === 200 && isPlan) {",
+          "  var plan = pm.response.json();",
+          "  var stops = plan.fuel_stops;",
+          "",
+          "  pm.test(\"Stops are numbered in order along the route\", function () {",
+          "    stops.forEach(function (stop, i) {",
+          "      pm.expect(stop.sequence).to.equal(i + 1);",
+          "      if (i > 0) {",
+          "        pm.expect(stop.mile_marker).to.be.at.least(stops[i - 1].mile_marker);",
+          "      }",
+          "    });",
+          "  });",
+          "",
+          "  pm.test(\"No stretch between stops is longer than the truck's range\", function () {",
+          "    // Mile markers are rounded to the nearest half mile.",
+          "    var range = plan.vehicle.range_miles + 0.5;",
+          "    var miles = stops.map(function (stop) { return stop.mile_marker; });",
+          "    miles.push(plan.distance_miles);",
+          "    for (var i = 1; i < miles.length; i++) {",
+          "      pm.expect(miles[i] - miles[i - 1]).to.be.at.most(range);",
+          "    }",
+          "  });",
+          "",
+          "  pm.test(\"The total cost is the sum of the stops\", function () {",
+          "    // Each stop is rounded to cents; the total is rounded once.",
+          "    var sum = stops.reduce(function (total, stop) { return total + Number(stop.cost); }, 0);",
+          "    var slack = 0.005 * stops.length + 0.01;",
+          "    pm.expect(Math.abs(sum - Number(plan.total_fuel_cost))).to.be.at.most(slack);",
+          "  });",
+          "",
+          "  pm.test(\"One routing call at most, two if the fallback answered\", function () {",
+          "    pm.expect(plan.meta.routing_api_calls).to.be.at.most(2);",
+          "    pm.expect(plan.meta.geocoding_api_calls).to.be.at.most(2);",
+          "  });",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Trip plans",
+      "item": [
+        {
+          "name": "Chicago to Los Angeles",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () { pm.response.to.have.status(200); });",
+                  "pm.test(\"Enough stops to cover the distance\", function () {",
+                  "  // Empty at the start, so the plan runs from the first stop on.",
+                  "  var plan = pm.response.json();",
+                  "  var miles = plan.distance_miles - plan.fuel_stops[0].mile_marker;",
+                  "  pm.expect(plan.fuel_stops.length).to.be.at.least(Math.ceil(miles / plan.vehicle.range_miles));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"Los Angeles, CA\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v1/route/",
+            "description": "The brief's example: a 2,000-mile trip with the defaults (empty tank, 5-mile detour). One routing call, no geocoding: both places are Census places."
+          }
+        },
+        {
+          "name": "Chicago to Los Angeles again (cached)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Plan the same trip first, so the route is cached when this request runs.",
+                  "pm.sendRequest({",
+                  "  url: pm.variables.replaceIn(\"{{base_url}}/api/v1/route/\"),",
+                  "  method: \"POST\",",
+                  "  header: { \"Content-Type\": \"application/json\" },",
+                  "  body: { mode: \"raw\", raw: pm.request.body.raw }",
+                  "}, function (error, response) {",
+                  "  pm.test(\"The first plan of the trip succeeded\", function () {",
+                  "    pm.expect(error).to.equal(null);",
+                  "    pm.expect(response.code, response.text()).to.equal(200);",
+                  "  });",
+                  "});"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () { pm.response.to.have.status(200); });",
+                  "pm.test(\"No routing call: the route is cached\", function () {",
+                  "  var meta = pm.response.json().meta;",
+                  "  pm.expect(meta.routing_api_calls).to.equal(0);",
+                  "  pm.expect(meta.route_cache_hit).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"Los Angeles, CA\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v1/route/",
+            "description": "The same trip again: the route comes from the cache, so no routing call is made. Its pre-request script plans the trip first, so it also passes on its own."
+          }
+        },
+        {
+          "name": "New York to Miami",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": \"New York, NY\",\n  \"finish\": \"Miami, FL\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v1/route/",
+            "description": "Down the East Coast."
+          }
+        },
+        {
+          "name": "Dallas to Houston",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () { pm.response.to.have.status(200); });",
+                  "pm.test(\"The first stop is near the start\", function () {",
+                  "  // The empty truck fills up within 25 miles of the start.",
+                  "  var stops = pm.response.json().fuel_stops;",
+                  "  pm.expect(stops.length).to.be.at.least(1);",
+                  "  pm.expect(stops[0].mile_marker).to.be.at.most(25);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": \"Dallas, TX\",\n  \"finish\": \"Houston, TX\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v1/route/",
+            "description": "A short trip, well within one tank. The truck starts empty, so the plan still starts at a station near Dallas; it may buy only part of the fuel there if a cheaper station is in reach further on."
+          }
+        },
+        {
+          "name": "Coordinates, with fuel in the tank",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () { pm.response.to.have.status(200); });",
+                  "pm.test(\"The start was used as given\", function () { pm.expect(pm.response.json().start.source).to.equal(\"coordinates\"); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": \"40.662712,-73.938677\",\n  \"finish\": \"Miami, FL\",\n  \"start_fuel_gallons\": \"20\",\n  \"max_detour_miles\": \"3\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v1/route/",
+            "description": "The start as \"lat,lng\": New York's Census point, so the New York to Miami route above is reused from the cache. 20 gallons are already in the tank, and only stations within 3 miles of the route count."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Errors",
+      "item": [
+        {
+          "name": "Outside the USA",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", function () { pm.response.to.have.status(422); });",
+                  "pm.test(\"Error code is location_outside_usa\", function () { pm.expect(pm.response.json().error.code).to.equal(\"location_outside_usa\"); });",
+                  "pm.test(\"It names the field\", function () { pm.expect(pm.response.json().error.details.field).to.equal(\"start\"); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": \"Toronto, ON\",\n  \"finish\": \"Chicago, IL\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v1/route/",
+            "description": "Refused before any provider call: the stations cover the contiguous USA only."
+          }
+        },
+        {
+          "name": "Missing field",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", function () { pm.response.to.have.status(400); });",
+                  "pm.test(\"Error code is validation_error\", function () { pm.expect(pm.response.json().error.code).to.equal(\"validation_error\"); });",
+                  "pm.test(\"It names the missing field\", function () { pm.expect(pm.response.json().error.details).to.have.property(\"finish\"); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": \"Chicago, IL\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v1/route/",
+            "description": "No finish: a validation error naming the field."
+          }
+        },
+        {
+          "name": "Same start and finish",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", function () { pm.response.to.have.status(400); });",
+                  "pm.test(\"Error code is validation_error\", function () { pm.expect(pm.response.json().error.code).to.equal(\"validation_error\"); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"41.837045,-87.684939\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v1/route/",
+            "description": "Both are the same place (Chicago's Census point), so there is nothing to drive."
+          }
+        },
+        {
+          "name": "No feasible plan",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", function () { pm.response.to.have.status(422); });",
+                  "pm.test(\"Error code is no_feasible_fuel_plan\", function () { pm.expect(pm.response.json().error.code).to.equal(\"no_feasible_fuel_plan\"); });",
+                  "pm.test(\"It gives the gap\", function () {",
+                  "  var details = pm.response.json().error.details;",
+                  "  pm.expect(details.reason).to.equal(\"gap_exceeds_range\");",
+                  "  pm.expect(details.gap_end_mile - details.gap_start_mile).to.be.above(500);  // the range",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"Los Angeles, CA\",\n  \"start_fuel_gallons\": \"50\",\n  \"max_detour_miles\": \"0.1\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v1/route/",
+            "description": "A full tank, but only stations within 0.1 mile of the route count, which leaves a stretch longer than the truck's 500-mile range with none. The route is the cached Chicago to Los Angeles one. Depends on the station data: the test checks the rule, a gap longer than the range."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Map page and health",
+      "item": [
+        {
+          "name": "Map page",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () { pm.response.to.have.status(200); });",
+                  "pm.test(\"It shows the plan\", function () { pm.expect(pm.response.text()).to.include(\"Total fuel cost\"); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/api/v1/route/map/?start=Chicago, IL&finish=Los Angeles, CA",
+            "description": "The same plan on the HTML map page (open it in a browser too)."
+          }
+        },
+        {
+          "name": "Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () { pm.response.to.have.status(200); });",
+                  "pm.test(\"The stations are loaded\", function () { pm.expect(pm.response.json().stations).to.be.above(0); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/api/v1/health/",
+            "description": "Whether the database, PostGIS and the stations are ready."
+          }
+        }
+      ]
+    }
+  ]
+}

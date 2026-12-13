@@ -108,6 +108,16 @@ The full schema, with every field described, is in Swagger UI at `/api/docs/`, a
 
 The same fields as query parameters, such as `/api/v1/route/map/?start=Chicago, IL&finish=Los Angeles, CA`. It shows the route and the numbered stops on a Leaflet map, with the plan beside it. Without parameters it shows a form. It runs the same planner as the API, so a trip planned in one is cached for the other.
 
+### Postman
+
+[`postman/`](postman/) has a collection and a `local` environment. Import both into Postman, select **local** and run the collection: every request has tests, and the collection's description says what they check. The same run works from the command line with [newman](https://github.com/postmanlabs/newman):
+
+```sh
+npx newman run postman/fuel-route-planner.postman_collection.json -e postman/local.postman_environment.json
+```
+
+On a fresh cache a run makes three routing calls. It plans about ten trips, and the app allows 20 a minute from one address, so wait a minute before running it again. The collection file is the source: edit it in Postman and export it over the file.
+
 ### Errors
 
 Every error has the same shape, with a stable `code` to match on:
@@ -248,6 +258,7 @@ stations/    the Station model, the PostGIS corridor query, the dataset loader
 scripts/     building the station file and reference data, recording fixtures, healthcheck
 tests/       pytest suite, with recorded provider answers in tests/fixtures/
 docs/        architecture decision records, query plan evidence, images
+postman/     Postman collection and environment
 ```
 
 ## License

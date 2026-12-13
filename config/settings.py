@@ -140,6 +140,9 @@ STORAGES = {
 # --- Django REST Framework / OpenAPI ----------------------------------------
 REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    # The API is public: no logins, so no session or basic authentication
+    # (and no CSRF check on POST), and the schema asks for none.
+    "DEFAULT_AUTHENTICATION_CLASSES": [],
     "EXCEPTION_HANDLER": "routing.exceptions.api_exception_handler",
     # Proxies in front of the app that append to X-Forwarded-For. 0 uses
     # the connecting address: otherwise a client could pick its own

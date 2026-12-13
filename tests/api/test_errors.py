@@ -231,3 +231,14 @@ def test_the_openapi_schema_and_docs_are_served(api):
     assert b"/api/v1/route/" in schema.content
     assert docs.status_code == 200
     assert b"swagger-ui" in docs.content
+
+
+def test_the_schema_asks_for_no_authentication(api):
+    # A public API: Swagger UI shows no Authorize button and no locks.
+    schema = api.get("/api/schema/", {"format": "json"}).json()
+
+    assert "securitySchemes" not in schema.get("components", {})
+    methods = {"get", "put", "post", "delete", "patch", "options", "head", "trace"}
+    operations = [op for path in schema["paths"].values() for m, op in path.items() if m in methods]
+    assert operations
+    assert all(op.get("security", [{}]) == [{}] for op in operations)  # [{}]: none needed

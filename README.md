@@ -41,6 +41,114 @@ Without a key the app still works:
 - Routes come from the public [OSRM](https://project-osrm.org/) server, which has only a car profile. The response's `routing_profile` says which one was used.
 - Places must be `"City, ST"` or `"lat,lng"`, which the app resolves itself. Street addresses need the ORS geocoder.
 
+## Using the API
+
+### Plan a trip: `POST /api/v1/route/`
+
+| Field | Required | Description |
+|---|---|---|
+| `start`, `finish` | yes | A US place: `"City, ST"` (such as `"Chicago, IL"`), `"lat,lng"` (such as `"41.88,-87.63"`) or an address. It must be in the 48 contiguous states or DC. |
+| `start_fuel_gallons` | no | Fuel in the tank at the start, from 0 to 50 (a full tank). Default 0: the truck fills up at the cheapest station near the start. |
+| `max_detour_miles` | no | How far off the route a station may be, from 0.1 to 25 miles. Default 5. |
+
+The response for Chicago to Los Angeles, with the committed price file (shortened; asked a second time, so the route came from the cache):
+
+```json
+{
+  "start": {"query": "Chicago, IL", "label": "Chicago, IL", "lat": 41.837045, "lng": -87.684939, "source": "gazetteer"},
+  "finish": {"query": "Los Angeles, CA", "label": "Los Angeles, CA", "lat": 34.019394, "lng": -118.410825, "source": "gazetteer"},
+  "distance_miles": 2015.7,
+  "duration_hours": 38.38,
+  "routing_provider": "OpenRouteService",
+  "routing_profile": "driving-hgv",
+  "vehicle": {"range_miles": 500, "mpg": 10, "tank_gallons": "50.0"},
+  "fuel_stops": [
+    {
+      "sequence": 1,
+      "opis_id": 72438,
+      "name": "QUIKTRIP #7208",
+      "address": "I-290 EXIT 18A",
+      "city": "Bellwood",
+      "state": "IL",
+      "lat": 41.882901,
+      "lng": -87.87617,
+      "mile_marker": 13.0,
+      "off_route_miles": 0.88,
+      "price_per_gallon": "3.079",
+      "fuel_on_arrival_gallons": "0.000",
+      "gallons": "30.850",
+      "cost": "94.99"
+    }
+  ],
+  "total_gallons": "200.274",
+  "total_fuel_cost": "613.57",
+  "geojson": {"type": "FeatureCollection", "features": ["..."]},
+  "map_url": "http://localhost:8000/api/v1/route/map/?start=Chicago%2C+IL&finish=Los+Angeles%2C+CA&start_fuel_gallons=0&max_detour_miles=5",
+  "meta": {
+    "routing_api_calls": 0,
+    "geocoding_api_calls": 0,
+    "route_cache_hit": true,
+    "stations_considered": 193,
+    "timings_ms": {"locations": 0.1, "routing": 1.3, "stations": 21.8, "optimizer": 5.4, "total": 28.6},
+    "assumptions": ["500-mile range at 10 mpg (50-gallon tank).", "..."]
+  }
+}
+```
+
+- **The plan:** `fuel_stops` lists where to stop, in order: how much fuel is in the tank on arrival, how many gallons to buy and what they cost. `total_fuel_cost` is the answer to "how much will the fuel cost".
+- **The map:** `geojson` holds the route, the start, the finish and the stops, ready for any map library. `map_url` opens the same plan on the map page.
+- **What it cost:** `meta` shows the provider calls made (0 when the route is cached) and the time each step took. It also states the assumptions behind the plan.
+- **Money and gallons** are decimal strings, so no precision is lost to floating point.
+
+The full schema, with every field described, is in Swagger UI at `/api/docs/`, and as OpenAPI at `/api/schema/`.
+
+### The map page: `GET /api/v1/route/map/`
+
+The same fields as query parameters, such as `/api/v1/route/map/?start=Chicago, IL&finish=Los Angeles, CA`. It shows the route and the numbered stops on a Leaflet map, with the plan beside it. Without parameters it shows a form. It runs the same planner as the API, so a trip planned in one is cached for the other.
+
+### Errors
+
+Every error has the same shape, with a stable `code` to match on:
+
+```json
+{"error": {"code": "validation_error", "message": "The request is not valid.",
+           "details": {"finish": ["This field is required."], "max_detour_miles": ["Ensure this value is at most 25."]}}}
+```
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `validation_error` | A field is missing or out of range, or the start and finish are the same place. `details` names each field. |
+| 422 | `location_not_found` | No source knows the place. |
+| 422 | `location_outside_usa` | The place is outside the contiguous United States, such as `"Toronto, ON"` or `"Honolulu, HI"`. |
+| 422 | `no_route_found` | There is no driving route between the two places. |
+| 422 | `no_feasible_fuel_plan` | No plan reaches the finish. `details.reason` says why: `no_station_near_origin` (with an empty tank, no station within 25 miles of the start) or `gap_exceeds_range` (a stretch of the route with no station within the truck's range). `details` also gives the gap's start and end miles. |
+| 429 | `throttled` | Too many plans from one address. `Retry-After` gives the seconds to wait. |
+| 502 | `routing_provider_error`, `geocoding_provider_error` | A provider failed. |
+| 503 | `database_unavailable` | The database is down. |
+| 504 | `routing_provider_timeout`, `geocoding_provider_timeout` | A provider didn't answer in time. |
+| 500 | `internal_error` | An unexpected error; it is logged with its traceback. |
+
+## How it works
+
+1. **Resolve the start and finish.** `"lat,lng"` is used as given, and `"City, ST"` is looked up in the US Census places shipped with the app. Only other text, such as a street address, goes to the ORS geocoder, and its answer is cached. Places outside the contiguous United States are refused before any call ([ADR 0004](docs/adr/0004-routing-and-locations.md)).
+2. **Route.** One call to ORS (truck profile), or to OSRM without a key or when ORS fails. The route is cached, so asking again costs no call ([ADR 0004](docs/adr/0004-routing-and-locations.md)).
+3. **Find the stations near the route.** One PostGIS query: the route is simplified, cut into 50-mile pieces, and each piece is matched to the stations within the detour distance using the GiST index ([ADR 0005](docs/adr/0005-corridor-query.md)).
+4. **Place each station along the route** (its mile marker), measured in miles on the route itself.
+5. **Choose the stops.** At each station, if a cheaper station is within reach, buy just enough fuel to get there. Otherwise fill the tank and go to the cheapest station within reach. This greedy rule gives the cheapest plan for a fixed route ([ADR 0003](docs/adr/0003-fuel-optimizer.md)).
+
+**External calls per request:**
+- **Routing:** 1 normally, 2 when ORS fails and OSRM answers, 0 when the route is cached.
+- **Geocoding:** 0 for `"City, ST"` and `"lat,lng"`, or 1 for each address that isn't cached.
+
+**Speed**, measured on 2026-12-13 on the production-like stack (gunicorn, Docker Desktop on a Windows laptop), with the route cached:
+
+| Trip | Stations considered | Finding the stations | Time in our code | Whole request |
+|---|---:|---:|---:|---:|
+| Chicago → Los Angeles (2,016 mi) | 193 | 22 ms | 29 ms | about 55 ms |
+| Seattle → Boston (coast to coast) | 373 | 41 ms | 68 ms | about 100 ms |
+
+"Finding the stations" is the whole step: simplifying and cutting the route, then the query. The SQL alone is faster; its plan and timings are in [`docs/perf/corridor_explain.txt`](docs/perf/corridor_explain.txt). An uncached request adds the routing call, about 300 to 1,000 ms with ORS.
+
 ## Design decisions
 
 The main decisions are recorded as ADRs in [`docs/adr/`](docs/adr/):
@@ -51,6 +159,18 @@ The main decisions are recorded as ADRs in [`docs/adr/`](docs/adr/):
 - [0004](docs/adr/0004-routing-and-locations.md): Routing providers and resolving locations
 - [0005](docs/adr/0005-corridor-query.md): Finding the stations near a route
 - [0006](docs/adr/0006-docker-only-setup.md): Everything in Docker
+
+## Assumptions
+
+The brief leaves some things open. These are the decisions made, and the API returns them in `meta.assumptions`.
+
+- **USA** means the 48 contiguous states and DC, where the stations are. Alaska, Hawaii, Canada and Mexico are refused with a clear error.
+- **The tank starts empty**, unless `start_fuel_gallons` says otherwise. Otherwise a short trip would cost nothing. The first stop is the cheapest station within 25 miles of the start, and the plan is measured from that station. So for Chicago to Los Angeles, `total_gallons` (200.274) covers the 2,002.7 miles from the first stop at mile 13 onwards.
+- **The truck arrives empty**: no more fuel is bought than the trip needs, and there is no reserve.
+- **Stations within 5 miles of the route** are considered by default (up to 25 with `max_detour_miles`). The extra miles to reach a station and come back aren't costed.
+- **Prices** are the retail prices in the provided price file. When a station appears more than once, its lowest price is kept.
+- **Optimal** means the lowest total fuel cost. When two stations tie, the plan goes to the one further along, which tends to save a stop.
+- **Station locations** are city centres, because the price file has no coordinates ([ADR 0002](docs/adr/0002-station-geocoding.md)).
 
 ## Limitations and next steps
 

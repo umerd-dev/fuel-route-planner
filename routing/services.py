@@ -191,12 +191,17 @@ def cached_route(client: RoutingClient, start: Point, end: Point) -> tuple[Route
     """The route from ``start`` to ``end`` (without its points), its line,
     and whether the provider was called.
 
-    Keyed on the points to 5 decimal places (about a metre), so the same
-    trip asked again, by any name for the same places, is not routed twice.
+    Keyed on the client's profile and the points to 5 decimal places
+    (about a metre), so the same trip asked again, by any name for the same
+    places, is not routed twice. The profile keeps a car route, cached while
+    no ORS key was set, from answering for the truck once one is. A
+    fallback route (ORS failed, OSRM answered) is cached under the profile
+    asked for, but only for FALLBACK_ROUTE_TTL: while ORS is down, the trip
+    asked again costs no calls, and ORS is asked again within the hour.
     The line is cached as numpy arrays, which load far faster than the
     provider's points. Raises NoRouteFound for a route with no length.
     """
-    key = f"route:v1:{start.lat:.5f},{start.lng:.5f};{end.lat:.5f},{end.lng:.5f}"
+    key = f"route:v2:{client.profile}:{start.lat:.5f},{start.lng:.5f};{end.lat:.5f},{end.lng:.5f}"
     if (cached := cache.get(key)) is not None:
         return *cached, False
     route = client.route(start, end)

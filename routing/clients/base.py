@@ -68,6 +68,8 @@ class NoRouteFound(RoutingError):
 
 
 class RoutingClient(Protocol):
+    profile: str  # the profile asked for; routes are cached per profile
+
     def route(self, start: Point, end: Point) -> Route: ...
 
 

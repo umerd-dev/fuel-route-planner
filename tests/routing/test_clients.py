@@ -198,8 +198,9 @@ def test_osrm_failures_are_provider_errors(osrm, response):
 
 
 class Stub:
-    def __init__(self, result):
+    def __init__(self, result, profile="stub"):
         self.result = result
+        self.profile = profile
         self.calls = 0
 
     def route(self, start, end):
@@ -220,6 +221,12 @@ def test_fallback_is_used_when_the_primary_provider_fails(failure):
 
     assert route == replace(ROUTE, fallback=True)
     assert (primary.calls, fallback.calls) == (1, 1)
+
+
+def test_the_fallback_client_asks_for_the_primary_profile():
+    client = FallbackRoutingClient(Stub(ROUTE, "driving-hgv"), Stub(ROUTE, "driving"))
+
+    assert client.profile == "driving-hgv"
 
 
 def test_a_route_from_the_primary_is_not_a_fallback_one():

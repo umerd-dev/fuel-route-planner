@@ -110,7 +110,7 @@ The same fields as query parameters, such as `/api/v1/route/map/?start=Chicago, 
 
 ### Postman
 
-[`postman/`](postman/) has a collection and a `local` environment. Import both into Postman, select **local** and run the collection: every request has tests, and the collection's description says what they check. The same run works from the command line with [newman](https://github.com/postmanlabs/newman):
+[`postman/`](postman/) has a collection and a `local` environment. Import both into Postman, select **local** and run the collection: every request has tests, and the collection's description says what they check. A trip plan's **Visualize** tab draws it on a map. The same run works from the command line with [newman](https://github.com/postmanlabs/newman):
 
 ```sh
 npx newman run postman/fuel-route-planner.postman_collection.json -e postman/local.postman_environment.json

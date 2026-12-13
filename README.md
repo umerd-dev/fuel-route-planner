@@ -142,6 +142,8 @@ Every error has the same shape, with a stable `code` to match on:
 
 ## How it works
 
+[Architecture](docs/architecture.md) has diagrams of the components, a request from start to finish, and the station data pipeline.
+
 1. **Resolve the start and finish.** `"lat,lng"` is used as given, and `"City, ST"` is looked up in the US Census places shipped with the app. Only other text, such as a street address, goes to the ORS geocoder, and its answer is cached. Places outside the contiguous United States are refused before any call ([ADR 0004](docs/adr/0004-routing-and-locations.md)).
 2. **Route.** One call to ORS (truck profile), or to OSRM without a key or when ORS fails. The route is cached, so asking again costs no call ([ADR 0004](docs/adr/0004-routing-and-locations.md)).
 3. **Find the stations near the route.** One PostGIS query: the route is simplified, cut into 50-mile pieces, and each piece is matched to the stations within the detour distance using the GiST index ([ADR 0005](docs/adr/0005-corridor-query.md)).
@@ -230,13 +232,16 @@ docker compose down                                   # stop (add -v to delete t
 
 ### Station data
 
-The stations come from `stations/data/stations_geocoded.csv`, which `scripts/build_stations.py` builds once from the price file: it cleans the file and places each station at its city ([ADR 0002](docs/adr/0002-station-geocoding.md)). [`data_quality_report.md`](stations/data/data_quality_report.md) shows how each step went. To rebuild the file from a new price file:
+The stations come from `stations/data/stations_geocoded.csv`, which `scripts/build_stations.py` builds once from the price file. It cleans the file, places each station at its city, and lists any city it can't place without guessing for a person to review. Every container start loads the file into PostGIS, and skips the load when the file is unchanged. [`data_quality_report.md`](stations/data/data_quality_report.md) shows how each step went.
+
+To load a new price file:
 
 ```sh
-docker compose run --rm web python -m scripts.build_stations --input path/to/prices.csv
+docker compose run --rm web python -m scripts.build_stations --input data/new-prices.csv
+docker compose run --rm web python manage.py load_stations
 ```
 
-The next start loads the new file.
+[Station data](docs/station-data.md) explains each step, how to review ambiguous cities, and the options.
 
 ### Production-like stack
 
@@ -257,7 +262,7 @@ routing/     the planner: locations, routing clients, optimizer, API views, map 
 stations/    the Station model, the PostGIS corridor query, the dataset loader
 scripts/     building the station file and reference data, recording fixtures, healthcheck
 tests/       pytest suite, with recorded provider answers in tests/fixtures/
-docs/        architecture decision records, query plan evidence, images
+docs/        architecture and station data guides, ADRs, query plan evidence, images
 postman/     Postman collection and environment
 ```
 

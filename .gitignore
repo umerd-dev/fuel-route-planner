@@ -223,6 +223,9 @@ __marimo__/
 .streamlit/secrets.toml
 
 # --- Project-specific ---
+# Price files for scripts/build_stations.py (docs/station-data.md)
+/data/
+
 # Geocoding cache produced by scripts/build_stations.py
 scripts/.geocode_cache.json
 # Downloaded gazetteer source files

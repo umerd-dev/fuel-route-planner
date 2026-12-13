@@ -13,6 +13,7 @@ staticfiles
 .idea
 .vscode
 # Not needed inside the image
+data
 docs
 plan
 postman

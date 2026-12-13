@@ -14,6 +14,8 @@ NO_ROUTE_CODES = frozenset({"NoRoute", "NoSegment"})
 class OsrmRoutingClient:
     """``GET /route/v1/driving/{lng,lat;lng,lat}`` with the full geometry."""
 
+    profile = PROFILE
+
     def __init__(self, base_url: str, http: httpx.Client) -> None:
         self.base_url = base_url.rstrip("/")
         self.http = http

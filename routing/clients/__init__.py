@@ -47,12 +47,14 @@ class FallbackRoutingClient:
     """Ask ``primary``; if the provider fails, ask ``fallback``, and mark
     its route as a fallback one (two calls were made).
 
-    NoRouteFound is an answer, not a failure: it is passed on as is.
+    NoRouteFound is an answer, not a failure: it is passed on as is. Its
+    profile is the primary's: the one asked for.
     """
 
     def __init__(self, primary: RoutingClient, fallback: RoutingClient) -> None:
         self.primary = primary
         self.fallback = fallback
+        self.profile = primary.profile
 
     def route(self, start: Point, end: Point) -> Route:
         try:

@@ -52,6 +52,8 @@ def error_code(body: Any) -> Any:
 class OrsRoutingClient:
     """``POST /v2/directions/driving-hgv/geojson``: one call per route."""
 
+    profile = PROFILE
+
     def __init__(self, api_key: str, base_url: str, http: httpx.Client) -> None:
         self.api_key = api_key
         self.url = f"{base_url.rstrip('/')}/v2/directions/{PROFILE}/geojson"

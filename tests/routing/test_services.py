@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from routing.clients import ors
+from routing.clients import ors, osrm
 from routing.clients.base import NoRouteFound, Route
 from routing.locations import InvalidLocation, LocationNotFound
 from routing.services import (
@@ -30,14 +30,15 @@ def no_geocoder(settings, memory_cache):
 
 
 class FakeRouting:
-    def __init__(self, *points: Point, fallback: bool = False) -> None:
+    def __init__(self, *points: Point, fallback: bool = False, profile: str = ors.PROFILE) -> None:
         self.points = points or (START, END)
         self.fallback = fallback
+        self.profile = profile
         self.calls = 0
 
     def route(self, start: Point, end: Point) -> Route:
         self.calls += 1
-        return Route(self.points, 345.0, 18_000.0, ors.PROVIDER, ors.PROFILE, self.fallback)
+        return Route(self.points, 345.0, 18_000.0, ors.PROVIDER, self.profile, self.fallback)
 
 
 class FakeRepository:
@@ -153,6 +154,17 @@ def test_the_cached_route_keeps_its_line_not_its_points():
     assert not called
     assert route.coordinates == again.coordinates == ()
     assert cached_line.length_miles == line.length_miles
+
+
+def test_a_route_for_another_profile_is_not_reused():
+    # A car route cached while no ORS key was set must not answer for the truck.
+    cached_route(FakeRouting(profile=osrm.PROFILE), START, END)
+    truck = FakeRouting(profile=ors.PROFILE)
+
+    route, _, called = cached_route(truck, START, END)
+
+    assert called
+    assert route.profile == ors.PROFILE
 
 
 def test_the_route_cache_key_ignores_differences_under_a_metre():

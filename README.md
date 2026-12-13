@@ -4,6 +4,8 @@
 
 A Django API that finds the cheapest places to refuel on a US road trip. Give it a start and a finish, and it maps the route, picks the fuel stops for a truck with a 500-mile range, and tells you what the fuel will cost at 10 miles per gallon.
 
+![The Chicago to Los Angeles plan on the map page: the route, 13 numbered fuel stops and the total fuel cost of $613.57](docs/images/map-chicago-los-angeles.png)
+
 Built with Django 6, GeoDjango and PostGIS, and Django REST Framework, all running in Docker.
 
 ## Quick start
